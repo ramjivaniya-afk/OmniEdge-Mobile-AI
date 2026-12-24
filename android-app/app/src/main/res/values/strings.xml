@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">OmniEdge AI</string>
+    <string name="subtitle_default">Gemma 4 + Qwen 3.5 Fusion • Offline + Integrity</string>
+    <string name="hint_prompt">Ask anything in Hindi, Hinglish, or English…</string>
+</resources>

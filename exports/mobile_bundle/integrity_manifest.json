@@ -1,0 +1,30 @@
+{
+  "model_name": "OmniEdge-Hybrid (Gemma4 + Qwen3.5 Fusion)",
+  "format": "OMNI_INT8",
+  "file": "omniedge_mobile.omni",
+  "size_bytes": 6126648,
+  "sha256": "f5d88a7e913b345f0561f5f4781064f6b44af54486e0398d19b7ec5aab7c4829",
+  "vocab_sha256": "023848aae69fae9d72367a9731e1ad236bbe221cfe5c7431831219d780f0a480",
+  "config_summary": {
+    "hidden_size": 256,
+    "num_hidden_layers": 6,
+    "layer_types": [
+      "linear_attention",
+      "linear_attention",
+      "linear_attention",
+      "sliding_attention",
+      "linear_attention",
+      "full_attention"
+    ],
+    "num_kv_shared_layers": 1,
+    "use_per_layer_embeddings": true,
+    "use_mtp_head": true,
+    "use_integrity_head": true,
+    "vocab_size": 1358
+  },
+  "integrity_policy": {
+    "verify_sha256_on_load": true,
+    "enforce_safety_guardrails": true,
+    "offline_only_vault": true
+  }
+}
