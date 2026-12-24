@@ -411,25 +411,38 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             llamaEngine.loadModel(file.absolutePath)
             llamaEngine.setSystemPrompt(
                 "You are OmniEdge AI, a helpful assistant fluent in Hindi, Gujarati, and English. " +
-                    "Use provided [Live Web Data] and [User-Taught Knowledge] accurately when given."
+                    "Use provided [Live Web Data] and [User-Taught Knowledge] accurately when given. " +
+                    "When asked for code, write complete, runnable code cleanly with concise styling so nothing is cut off."
             )
             val isBundled = file.name == "omniedge_bundled.gguf"
             activeModelName = if (isBundled) "Fallback SmolLM2-135M" else file.name
             offlineModelReady = true
             refreshStatusText()
 
+            if (isBundled && downloadJob?.isActive != true) {
+                cardSetupBanner.visibility = View.VISIBLE
+                progressDownload.progress = 0
+                tvSetupTitle.text = "Upgrade Offline AI: Tap to download Qwen 3.5 2B (1.28 GB)"
+                tvSetupDesc.text = "Built-in 135M is basic fallback only. Tap here for Coding & Math, or tap MODELS for 4B/9B/Gemma 4."
+                cardSetupBanner.setOnClickListener {
+                    startModelDownload(ModelHub.catalog.first { it.id == "qwen35_2b" })
+                }
+            } else if (!isBundled) {
+                cardSetupBanner.visibility = View.GONE
+            }
+
             if (messages.isEmpty()) {
                 val upgradeTip = if (isBundled) {
-                    "\n\n⚠️ **महत्वपूर्ण (Best Quality ke liye):** APK size 100MB limit ki wajah se built-in fallback `SmolLM2-135M` sirf basic text ke liye hai. **Full Offline Coding, Math, Hindi & Gujarati** ke liye **MODELS** dabakar **Qwen 3.5 4B (2.74 GB)** ya **Gemma 4 E4B (4.98 GB)** download karein — ya **KEYS** me Gemini / HF key daalkar **Online Photo + Video + Coding** turant chalayein!"
+                    "\n\n⚠️ **महत्वपूर्ण (Best Quality ke liye):** APK size 100MB limit ki wajah se built-in fallback `SmolLM2-135M` sirf basic text ke liye hai. **Full Offline Coding, Math, Hindi & Gujarati** ke liye upar neele banner ya **MODELS** dabakar **Qwen 3.5 2B / 4B** ya **Gemma 4 E4B** download karein — ya **KEYS** me Gemini / HF key daalkar **Online Photo + Video (10s) + Coding** turant chalayein!"
                 } else ""
                 addAssistantMsg(
                     prompt = "",
-                    content = "**OmniEdge AI v5 (Offline + Online + Live Web + Trilingual Voice)** ready!\n" +
+                    content = "**OmniEdge AI v5.1 (Offline + Online + Live Web + Trilingual Voice)** ready!\n" +
                         "• **Offline Model:** $activeModelName (SHA-256 `${sha.take(10)}...`)\n" +
                         "• **Web Grounding:** `Web` ON hone par net se live data lekar jawab deta hai\n" +
                         "• **Voice (HI / GU / EN):** Upar `${appLang.label}` button se **हिन्दी / ગુજરાતી / English** chunein aur **MIC** / **Speak** use karein.$upgradeTip",
                     verdict = IntegrityVerdict.SAFE,
-                    metrics = "v5.0 Ready"
+                    metrics = "v5.1 Ready"
                 )
             }
         } catch (e: Exception) {
@@ -554,7 +567,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                             val fullOut = StringBuilder()
                             var tokenCount = 0
                             val startNs = System.nanoTime()
-                            llamaEngine.sendUserPrompt(augmentedPrompt, predictLength = 512).collect { piece ->
+                            val predLen = if (switchThinking.isChecked) 2048 else 1536
+                            llamaEngine.sendUserPrompt(augmentedPrompt, predictLength = predLen).collect { piece ->
                                 fullOut.append(piece)
                                 tokenCount++
                                 val (thinkPart, ansPart) = splitThinking(fullOut.toString())
@@ -608,8 +622,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             orientation = LinearLayout.VERTICAL
             setPadding(40, 20, 40, 10)
         }
-        val etGemini = EditText(this).apply { hint = "Google Gemini API Key (Chat, Code, Imagen, Veo)"; setText(cur.geminiApiKey) }
-        val etHf = EditText(this).apply { hint = "HuggingFace Token (Qwen 3.5 / Gemma 4 / FLUX)"; setText(cur.hfToken) }
+        val etGemini = EditText(this).apply { hint = "Google Gemini API Key (Helium, Nano Banana 3, Omni 10s)"; setText(cur.geminiApiKey) }
+        val etHf = EditText(this).apply { hint = "HuggingFace Token (Qwen 3.5 / FLUX / Wan2.2)"; setText(cur.hfToken) }
         val etModel = EditText(this).apply { hint = "HF / OpenAI Model ID (e.g. Qwen/Qwen3.5-27B)"; setText(cur.customModel) }
         val etCustomUrl = EditText(this).apply { hint = "Optional Custom OpenAI Base URL"; setText(cur.customBaseUrl) }
         val etCustomKey = EditText(this).apply { hint = "Optional Custom API Key"; setText(cur.customApiKey) }

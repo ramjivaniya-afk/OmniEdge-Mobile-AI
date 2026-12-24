@@ -87,23 +87,32 @@ class OnlineAiClient(
     }
 
     private fun callGeminiChat(apiKey: String, prompt: String, systemContext: String): String {
-        val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$apiKey"
-        val body = JSONObject().apply {
-            put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemContext))))
-            put("contents", JSONArray().put(JSONObject().apply {
-                put("role", "user")
-                put("parts", JSONArray().put(JSONObject().put("text", prompt)))
-            }))
-        }
-        val respStr = postJson(endpoint, body.toString(), emptyMap())
-        val obj = JSONObject(respStr)
-        val candidates = obj.optJSONArray("candidates") ?: error("Empty Gemini response: $respStr")
-        val parts = candidates.getJSONObject(0).getJSONObject("content").getJSONArray("parts")
-        return buildString {
-            for (i in 0 until parts.length()) {
-                append(parts.getJSONObject(i).optString("text", ""))
+        val modelsToTry = listOf("gemini-helium", "gemini-2.5-flash")
+        var lastError: Exception? = null
+        for (modelId in modelsToTry) {
+            try {
+                val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent?key=$apiKey"
+                val body = JSONObject().apply {
+                    put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemContext))))
+                    put("contents", JSONArray().put(JSONObject().apply {
+                        put("role", "user")
+                        put("parts", JSONArray().put(JSONObject().put("text", prompt)))
+                    }))
+                }
+                val respStr = postJson(endpoint, body.toString(), emptyMap())
+                val obj = JSONObject(respStr)
+                val candidates = obj.optJSONArray("candidates") ?: error("Empty Gemini response: $respStr")
+                val parts = candidates.getJSONObject(0).getJSONObject("content").getJSONArray("parts")
+                return buildString {
+                    for (i in 0 until parts.length()) {
+                        append(parts.getJSONObject(i).optString("text", ""))
+                    }
+                }.trim()
+            } catch (e: Exception) {
+                lastError = e
             }
-        }.trim()
+        }
+        throw lastError ?: IllegalStateException("Gemini chat failed")
     }
 
     private fun callOpenAiCompatible(
@@ -119,7 +128,7 @@ class OnlineAiClient(
                 put(JSONObject().put("role", "system").put("content", systemContext))
                 put(JSONObject().put("role", "user").put("content", prompt))
             })
-            put("max_tokens", 1024)
+            put("max_tokens", 1536)
             put("temperature", 0.3)
         }
         val respStr = postJson(url, body.toString(), mapOf("Authorization" to "Bearer $apiKey"))
@@ -132,9 +141,35 @@ class OnlineAiClient(
         val cfg = loadConfig()
         when {
             cfg.geminiApiKey.isNotBlank() -> {
-                // Gemini native image generation
-                val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-image:generateContent?key=${cfg.geminiApiKey}"
-                val body = JSONObject().apply {
+                // Gemini Interactions API (Nano Banana 3) with fallback to gemini-3.1-flash-lite-image generateContent
+                try {
+                    val url = "https://generativelanguage.googleapis.com/v1beta/interactions"
+                    val body = JSONObject().apply {
+                        put("model", "gemini-nano-banana-3")
+                        put("input", JSONArray().put(JSONObject().apply {
+                            put("type", "text")
+                            put("text", prompt)
+                        }))
+                        put("response_format", JSONObject().apply {
+                            put("type", "image")
+                            put("aspect_ratio", "1:1")
+                        })
+                    }
+                    val respStr = postJson(
+                        url,
+                        body.toString(),
+                        mapOf(
+                            "x-goog-api-key" to cfg.geminiApiKey,
+                            "Api-Revision" to "2026-05-20"
+                        )
+                    )
+                    val imgBytes = extractMediaFromInteraction(JSONObject(respStr), "image", cfg.geminiApiKey)
+                    if (imgBytes != null) return@withContext imgBytes to "Gemini Nano Banana 3"
+                } catch (_: Exception) {
+                }
+
+                val fallbackUrl = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite-image:generateContent?key=${cfg.geminiApiKey}"
+                val fallbackBody = JSONObject().apply {
                     put("contents", JSONArray().put(JSONObject().apply {
                         put("parts", JSONArray().put(JSONObject().put("text", prompt)))
                     }))
@@ -142,7 +177,7 @@ class OnlineAiClient(
                         put("responseModalities", JSONArray().put("TEXT").put("IMAGE"))
                     })
                 }
-                val respStr = postJson(url, body.toString(), emptyMap())
+                val respStr = postJson(fallbackUrl, fallbackBody.toString(), emptyMap())
                 val obj = JSONObject(respStr)
                 val parts = obj.getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts")
                 for (i in 0 until parts.length()) {
@@ -150,16 +185,20 @@ class OnlineAiClient(
                     val inline = p.optJSONObject("inlineData")
                     if (inline != null) {
                         val b64 = inline.getString("data")
-                        return@withContext Base64.decode(b64, Base64.DEFAULT) to "Gemini Image Gen"
+                        return@withContext Base64.decode(b64, Base64.DEFAULT) to "Gemini 3.1 Flash Lite Image"
                     }
                 }
-                error("No image returned by Gemini: $respStr")
+                error("No image returned by Gemini: ${respStr.take(300)}")
             }
             cfg.hfToken.isNotBlank() -> {
-                val url = "https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell"
-                val body = JSONObject().put("inputs", prompt).toString()
-                val bytes = postBytes(url, body, mapOf("Authorization" to "Bearer ${cfg.hfToken}"))
-                bytes to "HuggingFace FLUX.1-schnell"
+                val url = "https://router.huggingface.co/fal-ai/fal-ai/flux/schnell"
+                val body = JSONObject().apply {
+                    put("prompt", prompt)
+                    put("num_inference_steps", 4)
+                }.toString()
+                val raw = postBytes(url, body, mapOf("Authorization" to "Bearer ${cfg.hfToken}"))
+                val bytes = resolveFalOrRawMediaBytes(raw, isVideo = false)
+                bytes to "HuggingFace FLUX.1-schnell (fal-ai)"
             }
             else -> error("Image generation requires Online Mode + Gemini or HuggingFace API key in KEYS.")
         }
@@ -169,47 +208,107 @@ class OnlineAiClient(
         withContext(Dispatchers.IO) {
             val cfg = loadConfig()
             if (cfg.geminiApiKey.isNotBlank()) {
-                onStatus("Starting Veo video generation...")
-                val startUrl = "https://generativelanguage.googleapis.com/v1beta/models/veo-2.0-generate-001:predictLongRunning?key=${cfg.geminiApiKey}"
+                onStatus("Generating 10s video via Gemini Omni 1.2 Flash...")
+                val url = "https://generativelanguage.googleapis.com/v1beta/interactions"
                 val body = JSONObject().apply {
-                    put("instances", JSONArray().put(JSONObject().put("prompt", prompt)))
-                    put("parameters", JSONObject().put("aspectRatio", "16:9"))
+                    put("model", "gemini-omni-1.2-flash")
+                    put("input", JSONArray().put(JSONObject().apply {
+                        put("type", "text")
+                        put("text", prompt)
+                    }))
+                    put("response_format", JSONObject().apply {
+                        put("type", "video")
+                        put("duration", "10s")
+                        put("resolution", "720p")
+                        put("aspect_ratio", "16:9")
+                    })
                 }
-                val startResp = JSONObject(postJson(startUrl, body.toString(), emptyMap()))
-                val opName = startResp.optString("name")
-                if (opName.isBlank()) error("Veo start error: $startResp")
+                val headers = mapOf(
+                    "x-goog-api-key" to cfg.geminiApiKey,
+                    "Api-Revision" to "2026-05-20"
+                )
+                var interaction = JSONObject(postJson(url, body.toString(), headers))
+                var videoBytes = extractMediaFromInteraction(interaction, "video", cfg.geminiApiKey)
 
-                var videoUri: String? = null
-                for (attempt in 1..40) {
-                    delay(4000)
-                    onStatus("Rendering video on cloud GPU... (${attempt * 4}s)")
-                    val pollUrl = "https://generativelanguage.googleapis.com/v1beta/$opName?key=${cfg.geminiApiKey}"
-                    val op = JSONObject(getString(pollUrl))
-                    if (op.optBoolean("done", false)) {
-                        val err = op.optJSONObject("error")
-                        if (err != null) error(err.optString("message", err.toString()))
-                        val samples = op.getJSONObject("response")
-                            .getJSONObject("generateVideoResponse")
-                            .getJSONArray("generatedSamples")
-                        videoUri = samples.getJSONObject(0).getJSONObject("video").getString("uri")
-                        break
+                val interactionId = interaction.optString("id", "")
+                var attempt = 0
+                while (videoBytes == null && interactionId.isNotBlank() && attempt < 45) {
+                    val status = interaction.optString("status", "")
+                    if (status == "failed" || status == "cancelled") {
+                        error("Gemini Omni video failed: ${interaction.optJSONObject("error")?.toString() ?: status}")
                     }
+                    if (status == "completed") break
+                    attempt++
+                    delay(4000)
+                    onStatus("Rendering 10s video on Google TPU... (${attempt * 4}s)")
+                    val pollUrl = "https://generativelanguage.googleapis.com/v1beta/interactions/$interactionId"
+                    interaction = JSONObject(getString(pollUrl, headers))
+                    videoBytes = extractMediaFromInteraction(interaction, "video", cfg.geminiApiKey)
                 }
-                val uri = videoUri ?: error("Video generation timed out.")
-                val sep = if (uri.contains("?")) "&" else "?"
-                val dlBytes = getBytes("$uri${sep}key=${cfg.geminiApiKey}")
-                outFile.writeBytes(dlBytes)
-                outFile to "Google Veo Video"
+
+                val finalBytes = videoBytes ?: error("No video returned by Gemini Omni: ${interaction.toString().take(300)}")
+                outFile.writeBytes(finalBytes)
+                outFile to "Gemini Omni 1.2 Flash (10s)"
             } else if (cfg.hfToken.isNotBlank()) {
-                onStatus("Generating video via HuggingFace Wan2.1...")
-                val url = "https://router.huggingface.co/hf-inference/models/Wan-AI/Wan2.1-T2V-14B"
-                val bytes = postBytes(url, JSONObject().put("inputs", prompt).toString(), mapOf("Authorization" to "Bearer ${cfg.hfToken}"))
-                outFile.writeBytes(bytes)
-                outFile to "HuggingFace Wan2.1"
+                onStatus("Generating video via HuggingFace Wan2.2-5B (fal-ai)...")
+                val url = "https://router.huggingface.co/fal-ai/fal-ai/wan/v2.2-5b/text-to-video"
+                val body = JSONObject().apply {
+                    put("prompt", prompt)
+                    put("resolution", "720p")
+                    put("aspect_ratio", "16:9")
+                }.toString()
+                val raw = postBytes(url, body, mapOf("Authorization" to "Bearer ${cfg.hfToken}"))
+                val videoBytes = resolveFalOrRawMediaBytes(raw, isVideo = true)
+                outFile.writeBytes(videoBytes)
+                outFile to "HuggingFace Wan2.2-5B (fal-ai)"
             } else {
-                error("Video generation requires Online Mode + Gemini (Veo) or HuggingFace API key in KEYS.")
+                error("Video generation requires Online Mode + Gemini or HuggingFace API key in KEYS.")
             }
         }
+
+    private fun extractMediaFromInteraction(interaction: JSONObject, mediaType: String, apiKey: String): ByteArray? {
+        val steps = interaction.optJSONArray("steps") ?: return null
+        for (i in steps.length() - 1 downTo 0) {
+            val step = steps.optJSONObject(i) ?: continue
+            val content = step.optJSONArray("content") ?: continue
+            for (j in 0 until content.length()) {
+                val item = content.optJSONObject(j) ?: continue
+                if (item.optString("type") == mediaType) {
+                    val b64 = item.optString("data", "")
+                    if (b64.isNotBlank()) return Base64.decode(b64, Base64.DEFAULT)
+                    val uri = item.optString("uri", "")
+                    if (uri.isNotBlank()) {
+                        return getBytes(uri, mapOf("x-goog-api-key" to apiKey))
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    private fun resolveFalOrRawMediaBytes(raw: ByteArray, isVideo: Boolean): ByteArray {
+        val trimmed = raw.take(32).toByteArray().toString(Charsets.UTF_8).trimStart()
+        if (!trimmed.startsWith("{")) return raw
+        val obj = JSONObject(raw.toString(Charsets.UTF_8))
+        val url: String? = if (isVideo) {
+            obj.optJSONObject("video")?.optString("url", "")?.takeIf { it.isNotBlank() }
+                ?: obj.optString("url", "").takeIf { it.isNotBlank() }
+        } else {
+            val arr = obj.optJSONArray("images")
+            val firstUrl = arr?.optJSONObject(0)?.optString("url", "")?.takeIf { it.isNotBlank() }
+            firstUrl ?: obj.optJSONObject("image")?.optString("url", "")?.takeIf { it.isNotBlank() }
+        }
+        if (!url.isNullOrBlank()) {
+            return if (url.startsWith("data:") && url.contains(",")) {
+                Base64.decode(url.substringAfter(","), Base64.DEFAULT)
+            } else {
+                getBytes(url)
+            }
+        }
+        val b64 = obj.optJSONArray("data")?.optJSONObject(0)?.optString("b64_json", "")
+        if (!b64.isNullOrBlank()) return Base64.decode(b64, Base64.DEFAULT)
+        error("Unexpected provider payload: ${raw.toString(Charsets.UTF_8).take(260)}")
+    }
 
     private fun postJson(urlStr: String, jsonBody: String, headers: Map<String, String>): String {
         val bytes = postBytes(urlStr, jsonBody, headers)
@@ -221,7 +320,7 @@ class OnlineAiClient(
             requestMethod = "POST"
             doOutput = true
             connectTimeout = 25_000
-            readTimeout = 90_000
+            readTimeout = 180_000
             setRequestProperty("Content-Type", "application/json")
             for ((k, v) in headers) setRequestProperty(k, v)
         }
@@ -236,12 +335,14 @@ class OnlineAiClient(
         return resp
     }
 
-    private fun getString(urlStr: String): String = getBytes(urlStr).toString(Charsets.UTF_8)
+    private fun getString(urlStr: String, headers: Map<String, String> = emptyMap()): String =
+        getBytes(urlStr, headers).toString(Charsets.UTF_8)
 
-    private fun getBytes(urlStr: String): ByteArray {
+    private fun getBytes(urlStr: String, headers: Map<String, String> = emptyMap()): ByteArray {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             connectTimeout = 25_000
-            readTimeout = 90_000
+            readTimeout = 180_000
+            for ((k, v) in headers) setRequestProperty(k, v)
         }
         val code = conn.responseCode
         val stream = if (code in 200..299) conn.inputStream else conn.errorStream

@@ -26,7 +26,7 @@
                 android:id="@+id/tvAppTitle"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="OmniEdge AI v5"
+                android:text="OmniEdge AI v5.1"
                 android:textColor="#F8FAFC"
                 android:textSize="16sp"
                 android:textStyle="bold" />

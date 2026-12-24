@@ -101,7 +101,7 @@ object ModelHub {
                 instanceFollowRedirects = false
                 connectTimeout = 20_000
                 readTimeout = 45_000
-                setRequestProperty("User-Agent", "OmniEdgeAI-Android/5.0")
+                setRequestProperty("User-Agent", "OmniEdgeAI-Android/5.1")
                 if (existingBytes > 0L) {
                     setRequestProperty("Range", "bytes=$existingBytes-")
                 }
