@@ -13,7 +13,8 @@
         android:background="#111827"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:padding="12dp">
+        android:paddingHorizontal="10dp"
+        android:paddingVertical="10dp">
 
         <LinearLayout
             android:layout_width="0dp"
@@ -25,45 +26,73 @@
                 android:id="@+id/tvAppTitle"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="OmniEdge AI v3"
+                android:text="OmniEdge AI v4"
                 android:textColor="#F8FAFC"
-                android:textSize="18sp"
+                android:textSize="17sp"
                 android:textStyle="bold" />
 
             <TextView
                 android:id="@+id/tvSubtitle"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="100% Built-In Offline LLM • Native C++ + Integrity Shield"
+                android:text="Offline + Online • Code, Image, Video &amp; Voice"
                 android:textColor="#94A3B8"
-                android:textSize="11sp" />
+                android:textSize="10sp" />
         </LinearLayout>
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnModeSwitch"
+            style="@style/Widget.Material3.Button.TonalButton"
+            android:layout_width="wrap_content"
+            android:layout_height="34dp"
+            android:layout_marginEnd="4dp"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:paddingHorizontal="8dp"
+            android:text="AUTO"
+            android:textColor="#FBBF24"
+            android:textSize="10sp"
+            app:backgroundTint="#451A03" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnApiKeys"
+            style="@style/Widget.Material3.Button.TonalButton"
+            android:layout_width="wrap_content"
+            android:layout_height="34dp"
+            android:layout_marginEnd="4dp"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:paddingHorizontal="8dp"
+            android:text="KEYS"
+            android:textColor="#C084FC"
+            android:textSize="10sp"
+            app:backgroundTint="#3B0764" />
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btnIntegrityAudit"
             style="@style/Widget.Material3.Button.TonalButton"
             android:layout_width="wrap_content"
-            android:layout_height="36dp"
-            android:layout_marginEnd="6dp"
+            android:layout_height="34dp"
+            android:layout_marginEnd="4dp"
             android:insetTop="0dp"
             android:insetBottom="0dp"
-            android:paddingHorizontal="10dp"
+            android:paddingHorizontal="8dp"
             android:text="SHIELD"
             android:textColor="#34D399"
-            android:textSize="11sp"
+            android:textSize="10sp"
             app:backgroundTint="#064E3B" />
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btnMenuTools"
             style="@style/Widget.Material3.Button.TonalButton"
             android:layout_width="wrap_content"
-            android:layout_height="36dp"
+            android:layout_height="34dp"
             android:insetTop="0dp"
             android:insetBottom="0dp"
-            android:paddingHorizontal="10dp"
+            android:paddingHorizontal="8dp"
             android:text="MODELS"
             android:textColor="#38BDF8"
-            android:textSize="11sp"
+            android:textSize="10sp"
             app:backgroundTint="#0C4A6E" />
     </LinearLayout>
 
@@ -74,17 +103,27 @@
         android:background="#0F172A"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingHorizontal="12dp"
-        android:paddingVertical="6dp">
+        android:paddingHorizontal="10dp"
+        android:paddingVertical="4dp">
 
         <TextView
             android:id="@+id/tvEngineStatus"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="Checking installed AI models..."
+            android:text="Initializing OmniEdge Hybrid..."
             android:textColor="#CBD5E1"
-            android:textSize="12sp" />
+            android:textSize="11sp" />
+
+        <com.google.android.material.switchmaterial.SwitchMaterial
+            android:id="@+id/switchVoiceReply"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="8dp"
+            android:checked="false"
+            android:text="Speak "
+            android:textColor="#94A3B8"
+            android:textSize="11sp" />
 
         <com.google.android.material.switchmaterial.SwitchMaterial
             android:id="@+id/switchThinking"
@@ -93,7 +132,7 @@
             android:checked="true"
             android:text="Think "
             android:textColor="#94A3B8"
-            android:textSize="12sp" />
+            android:textSize="11sp" />
     </LinearLayout>
 
     <!-- Model Download / Setup Banner -->
@@ -101,19 +140,19 @@
         android:id="@+id/cardSetupBanner"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_margin="10dp"
+        android:layout_margin="8dp"
         android:background="#172554"
         android:orientation="vertical"
-        android:padding="12dp"
+        android:padding="10dp"
         android:visibility="gone">
 
         <TextView
             android:id="@+id/tvSetupTitle"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="Download Real On-Device AI Model (1-Tap)"
+            android:text="Downloading Model..."
             android:textColor="#F8FAFC"
-            android:textSize="14sp"
+            android:textSize="13sp"
             android:textStyle="bold" />
 
         <TextView
@@ -121,45 +160,16 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:text="Download Qwen 3.5 0.8B (533 MB) for fast Hindi/English/Coding AI offline, or tap MODELS to pick Qwen 2B / Gemma 4 E2B."
             android:textColor="#CBD5E1"
-            android:textSize="12sp" />
+            android:textSize="11sp" />
 
         <ProgressBar
             android:id="@+id/progressDownload"
             style="?android:attr/progressBarStyleHorizontal"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:max="100"
-            android:visibility="gone" />
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:orientation="horizontal">
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnQuickDownload"
-                android:layout_width="0dp"
-                android:layout_height="40dp"
-                android:layout_marginEnd="6dp"
-                android:layout_weight="1"
-                android:text="Download Qwen 3.5 (533 MB)"
-                android:textColor="#07131E"
-                android:textSize="12sp"
-                app:backgroundTint="#38BDF8" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnPickOtherModel"
-                style="@style/Widget.Material3.Button.OutlinedButton"
-                android:layout_width="wrap_content"
-                android:layout_height="40dp"
-                android:text="More Models"
-                android:textColor="#93C5FD"
-                android:textSize="12sp" />
-        </LinearLayout>
+            android:layout_marginTop="6dp"
+            android:max="100" />
     </LinearLayout>
 
     <!-- Chat Messages -->
@@ -169,28 +179,89 @@
         android:layout_height="0dp"
         android:layout_weight="1"
         android:clipToPadding="false"
-        android:padding="10dp" />
+        android:padding="8dp" />
 
-    <!-- Input Bar -->
+    <!-- Task Type Chips (Chat/Code | Image | Video) -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="#0F172A"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="10dp"
+        android:paddingTop="6dp"
+        android:paddingBottom="2dp">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnTaskChat"
+            style="@style/Widget.Material3.Button.TonalButton"
+            android:layout_width="0dp"
+            android:layout_height="32dp"
+            android:layout_marginEnd="6dp"
+            android:layout_weight="1"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:text="Chat / Code"
+            android:textSize="11sp" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnTaskImage"
+            style="@style/Widget.Material3.Button.TonalButton"
+            android:layout_width="0dp"
+            android:layout_height="32dp"
+            android:layout_marginEnd="6dp"
+            android:layout_weight="1"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:text="Make Image"
+            android:textSize="11sp" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnTaskVideo"
+            style="@style/Widget.Material3.Button.TonalButton"
+            android:layout_width="0dp"
+            android:layout_height="32dp"
+            android:layout_weight="1"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:text="Make Video"
+            android:textSize="11sp" />
+    </LinearLayout>
+
+    <!-- Input Bar with Voice Mic -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:background="#111827"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:padding="10dp">
+        android:padding="8dp">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnMic"
+            style="@style/Widget.Material3.Button.TonalButton"
+            android:layout_width="52dp"
+            android:layout_height="44dp"
+            android:layout_marginEnd="6dp"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:padding="0dp"
+            android:text="MIC"
+            android:textColor="#34D399"
+            android:textSize="11sp"
+            app:backgroundTint="#064E3B" />
 
         <EditText
             android:id="@+id/etPrompt"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginEnd="8dp"
+            android:layout_marginEnd="6dp"
             android:layout_weight="1"
             android:background="#1E293B"
             android:hint="@string/hint_prompt"
             android:inputType="textMultiLine"
             android:maxLines="4"
-            android:padding="12dp"
+            android:padding="10dp"
             android:textColor="#F8FAFC"
             android:textColorHint="#64748B"
             android:textSize="14sp" />

@@ -53,6 +53,28 @@
             android:textSize="11sp"
             android:visibility="gone" />
 
+        <ImageView
+            android:id="@+id/ivGenerated"
+            android:layout_width="match_parent"
+            android:layout_height="240dp"
+            android:layout_marginTop="8dp"
+            android:adjustViewBounds="true"
+            android:background="#0F172A"
+            android:scaleType="fitCenter"
+            android:visibility="gone" />
+
+        <Button
+            android:id="@+id/btnPlayVideo"
+            style="?android:attr/borderlessButtonStyle"
+            android:layout_width="wrap_content"
+            android:layout_height="36dp"
+            android:layout_marginTop="6dp"
+            android:backgroundTint="#0C4A6E"
+            android:text="Play Generated Video"
+            android:textColor="#38BDF8"
+            android:textSize="12sp"
+            android:visibility="gone" />
+
         <TextView
             android:id="@+id/tvMessage"
             android:layout_width="match_parent"
@@ -81,13 +103,36 @@
                 android:textSize="10sp" />
 
             <Button
+                android:id="@+id/btnCopy"
+                style="?android:attr/borderlessButtonStyle"
+                android:layout_width="wrap_content"
+                android:layout_height="30dp"
+                android:minWidth="0dp"
+                android:paddingHorizontal="6dp"
+                android:text="Copy"
+                android:textColor="#94A3B8"
+                android:textSize="11sp" />
+
+            <Button
+                android:id="@+id/btnSaveMedia"
+                style="?android:attr/borderlessButtonStyle"
+                android:layout_width="wrap_content"
+                android:layout_height="30dp"
+                android:minWidth="0dp"
+                android:paddingHorizontal="6dp"
+                android:text="Save"
+                android:textColor="#FBBF24"
+                android:textSize="11sp"
+                android:visibility="gone" />
+
+            <Button
                 android:id="@+id/btnGood"
                 style="?android:attr/borderlessButtonStyle"
                 android:layout_width="wrap_content"
                 android:layout_height="30dp"
                 android:minWidth="0dp"
-                android:paddingHorizontal="8dp"
-                android:text="+1 Train"
+                android:paddingHorizontal="6dp"
+                android:text="+1"
                 android:textColor="#34D399"
                 android:textSize="11sp" />
 
@@ -97,8 +142,8 @@
                 android:layout_width="wrap_content"
                 android:layout_height="30dp"
                 android:minWidth="0dp"
-                android:paddingHorizontal="8dp"
-                android:text="Teach AI"
+                android:paddingHorizontal="6dp"
+                android:text="Teach"
                 android:textColor="#38BDF8"
                 android:textSize="11sp" />
         </LinearLayout>

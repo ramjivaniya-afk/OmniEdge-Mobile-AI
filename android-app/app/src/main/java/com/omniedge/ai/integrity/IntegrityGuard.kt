@@ -195,4 +195,19 @@ class IntegrityGuard(private val context: Context) {
         val ctB64 = Base64.encodeToString(ct, Base64.NO_WRAP)
         return "$ivB64:$ctB64"
     }
+
+    fun decryptVaultNote(stored: String): String {
+        if (!stored.contains(":")) return stored
+        return try {
+            val parts = stored.split(":", limit = 2)
+            val iv = Base64.decode(parts[0], Base64.NO_WRAP)
+            val ct = Base64.decode(parts[1], Base64.NO_WRAP)
+            val key = ensureVaultKey() ?: return ""
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+            String(cipher.doFinal(ct), Charsets.UTF_8)
+        } catch (_: Exception) {
+            ""
+        }
+    }
 }

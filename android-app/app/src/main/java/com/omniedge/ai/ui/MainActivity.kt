@@ -1,17 +1,31 @@
 package com.omniedge.ai.ui
 
+import android.Manifest
 import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.provider.MediaStore
+import android.speech.RecognizerIntent
+import android.speech.tts.TextToSpeech
 import android.view.View
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
+import android.widget.VideoView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -20,6 +34,8 @@ import com.arm.aichat.InferenceEngine
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.switchmaterial.SwitchMaterial
 import com.omniedge.ai.R
+import com.omniedge.ai.cloud.CloudConfig
+import com.omniedge.ai.cloud.OnlineAiClient
 import com.omniedge.ai.engine.MobileModelSpec
 import com.omniedge.ai.engine.ModelHub
 import com.omniedge.ai.integrity.IntegrityGuard
@@ -33,37 +49,65 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Locale
 
-class MainActivity : AppCompatActivity() {
+class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
+
+    private enum class NetworkMode { AUTO, OFFLINE, ONLINE }
+    private enum class TaskMode { CHAT_CODE, IMAGE, VIDEO }
 
     private lateinit var llamaEngine: InferenceEngine
     private lateinit var integrityGuard: IntegrityGuard
     private lateinit var feedbackManager: TrainingFeedbackManager
+    private lateinit var onlineClient: OnlineAiClient
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
 
     private lateinit var tvStatus: TextView
+    private lateinit var btnModeSwitch: MaterialButton
     private lateinit var switchThinking: SwitchMaterial
+    private lateinit var switchVoiceReply: SwitchMaterial
     private lateinit var etPrompt: EditText
     private lateinit var btnSend: MaterialButton
+    private lateinit var btnMic: MaterialButton
+    private lateinit var btnTaskChat: MaterialButton
+    private lateinit var btnTaskImage: MaterialButton
+    private lateinit var btnTaskVideo: MaterialButton
     private lateinit var rvChat: RecyclerView
 
     private lateinit var cardSetupBanner: LinearLayout
     private lateinit var tvSetupTitle: TextView
     private lateinit var tvSetupDesc: TextView
     private lateinit var progressDownload: ProgressBar
-    private lateinit var btnQuickDownload: MaterialButton
-    private lateinit var btnPickOtherModel: MaterialButton
 
     private val messages = ArrayList<ChatMessage>()
     private lateinit var adapter: ChatAdapter
 
+    private var networkMode = NetworkMode.AUTO
+    private var taskMode = TaskMode.CHAT_CODE
     private var activeModelName = "None"
     private var activeModelSha256 = "pending"
     private var modelVerified = false
-    private var modelReady = false
+    private var offlineModelReady = false
     private var downloadJob: Job? = null
 
     private val ggufPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) importLocalGguf(uri)
+    }
+
+    private val speechLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        if (res.resultCode == RESULT_OK) {
+            val spoken = res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+            if (!spoken.isNullOrBlank()) {
+                etPrompt.setText(spoken)
+                sendPrompt()
+            }
+        }
+    }
+
+    private val audioPermLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) launchVoiceRecognizer()
+        else Toast.makeText(this, "Microphone permission is needed for Voice AI.", Toast.LENGTH_SHORT).show()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -73,19 +117,25 @@ class MainActivity : AppCompatActivity() {
         llamaEngine = AiChat.getInferenceEngine(applicationContext)
         integrityGuard = IntegrityGuard(this)
         feedbackManager = TrainingFeedbackManager(this)
+        onlineClient = OnlineAiClient(this, integrityGuard)
+        tts = TextToSpeech(this, this)
 
         tvStatus = findViewById(R.id.tvEngineStatus)
+        btnModeSwitch = findViewById(R.id.btnModeSwitch)
         switchThinking = findViewById(R.id.switchThinking)
+        switchVoiceReply = findViewById(R.id.switchVoiceReply)
         etPrompt = findViewById(R.id.etPrompt)
         btnSend = findViewById(R.id.btnSend)
+        btnMic = findViewById(R.id.btnMic)
+        btnTaskChat = findViewById(R.id.btnTaskChat)
+        btnTaskImage = findViewById(R.id.btnTaskImage)
+        btnTaskVideo = findViewById(R.id.btnTaskVideo)
         rvChat = findViewById(R.id.rvChat)
 
         cardSetupBanner = findViewById(R.id.cardSetupBanner)
         tvSetupTitle = findViewById(R.id.tvSetupTitle)
         tvSetupDesc = findViewById(R.id.tvSetupDesc)
         progressDownload = findViewById(R.id.progressDownload)
-        btnQuickDownload = findViewById(R.id.btnQuickDownload)
-        btnPickOtherModel = findViewById(R.id.btnPickOtherModel)
 
         adapter = ChatAdapter(
             items = messages,
@@ -102,71 +152,165 @@ class MainActivity : AppCompatActivity() {
                 )
                 Toast.makeText(this, "Saved to On-Device Memory + LoRA ($count)", Toast.LENGTH_SHORT).show()
             },
-            onTeachBetter = { msg -> showTeachDialog(msg) }
+            onTeachBetter = { msg -> showTeachDialog(msg) },
+            onCopyText = { msg ->
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("OmniEdge AI", msg.content))
+                Toast.makeText(this, "Copied!", Toast.LENGTH_SHORT).show()
+            },
+            onSaveMedia = { msg -> saveMediaToGallery(msg) },
+            onPlayVideo = { msg -> msg.videoFile?.let { showVideoPlayerDialog(it) } }
         )
 
         rvChat.layoutManager = LinearLayoutManager(this)
         rvChat.adapter = adapter
 
+        btnModeSwitch.setOnClickListener { cycleNetworkMode() }
+        findViewById<MaterialButton>(R.id.btnApiKeys).setOnClickListener { showApiKeysDialog() }
         findViewById<MaterialButton>(R.id.btnIntegrityAudit).setOnClickListener { showIntegrityAuditDialog() }
         findViewById<MaterialButton>(R.id.btnMenuTools).setOnClickListener { showModelsAndTrainingDialog() }
-        btnQuickDownload.setOnClickListener {
-            if (downloadJob?.isActive == true) {
-                downloadJob?.cancel()
-                downloadJob = null
-                btnQuickDownload.text = "Download Qwen 3.5 (533 MB)"
-                progressDownload.visibility = View.GONE
-            } else {
-                startModelDownload(ModelHub.catalog.first())
-            }
-        }
-        btnPickOtherModel.setOnClickListener { showModelsAndTrainingDialog() }
+
+        btnTaskChat.setOnClickListener { selectTaskMode(TaskMode.CHAT_CODE) }
+        btnTaskImage.setOnClickListener { selectTaskMode(TaskMode.IMAGE) }
+        btnTaskVideo.setOnClickListener { selectTaskMode(TaskMode.VIDEO) }
+        btnMic.setOnClickListener { onMicClicked() }
         btnSend.setOnClickListener { sendPrompt() }
 
+        selectTaskMode(TaskMode.CHAT_CODE)
+        updateModeButtonUi()
         bootBundledOfflineModel()
     }
 
+    override fun onInit(status: Int) {
+        if (status == TextToSpeech.SUCCESS) {
+            val res = tts?.setLanguage(Locale("hi", "IN"))
+            if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
+                tts?.setLanguage(Locale.US)
+            }
+            ttsReady = true
+        }
+    }
+
+    private fun speakIfEnabled(text: String) {
+        if (!switchVoiceReply.isChecked || !ttsReady) return
+        val clean = text.replace(Regex("[`*#<>|]"), " ").take(450)
+        tts?.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "omniedge_tts")
+    }
+
+    private fun onMicClicked() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            launchVoiceRecognizer()
+        } else {
+            audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    private fun launchVoiceRecognizer() {
+        try {
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN")
+                putExtra(RecognizerIntent.EXTRA_PROMPT, "Boliye (Hindi / Hinglish / English)...")
+            }
+            speechLauncher.launch(intent)
+        } catch (e: Exception) {
+            Toast.makeText(this, "Voice recognizer unavailable: ${e.message}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun cycleNetworkMode() {
+        networkMode = when (networkMode) {
+            NetworkMode.AUTO -> NetworkMode.OFFLINE
+            NetworkMode.OFFLINE -> NetworkMode.ONLINE
+            NetworkMode.ONLINE -> NetworkMode.AUTO
+        }
+        updateModeButtonUi()
+        refreshStatusText()
+    }
+
+    private fun updateModeButtonUi() {
+        btnModeSwitch.text = networkMode.name
+        when (networkMode) {
+            NetworkMode.AUTO -> {
+                btnModeSwitch.setBackgroundColor(Color.parseColor("#451A03"))
+                btnModeSwitch.setTextColor(Color.parseColor("#FBBF24"))
+            }
+            NetworkMode.OFFLINE -> {
+                btnModeSwitch.setBackgroundColor(Color.parseColor("#064E3B"))
+                btnModeSwitch.setTextColor(Color.parseColor("#34D399"))
+            }
+            NetworkMode.ONLINE -> {
+                btnModeSwitch.setBackgroundColor(Color.parseColor("#3B0764"))
+                btnModeSwitch.setTextColor(Color.parseColor("#C084FC"))
+            }
+        }
+    }
+
+    private fun selectTaskMode(mode: TaskMode) {
+        taskMode = mode
+        val activeBg = Color.parseColor("#0284C7")
+        val inactiveBg = Color.parseColor("#1E293B")
+        val activeFg = Color.WHITE
+        val inactiveFg = Color.parseColor("#94A3B8")
+
+        btnTaskChat.setBackgroundColor(if (mode == TaskMode.CHAT_CODE) activeBg else inactiveBg)
+        btnTaskChat.setTextColor(if (mode == TaskMode.CHAT_CODE) activeFg else inactiveFg)
+        btnTaskImage.setBackgroundColor(if (mode == TaskMode.IMAGE) activeBg else inactiveBg)
+        btnTaskImage.setTextColor(if (mode == TaskMode.IMAGE) activeFg else inactiveFg)
+        btnTaskVideo.setBackgroundColor(if (mode == TaskMode.VIDEO) activeBg else inactiveBg)
+        btnTaskVideo.setTextColor(if (mode == TaskMode.VIDEO) activeFg else inactiveFg)
+
+        etPrompt.hint = when (mode) {
+            TaskMode.CHAT_CODE -> "Ask anything or write code (Hindi / English)..."
+            TaskMode.IMAGE -> "Describe image to generate (Online)..."
+            TaskMode.VIDEO -> "Describe video scene to generate (Online)..."
+        }
+    }
+
+    private fun shouldUseOnline(): Boolean {
+        return when (networkMode) {
+            NetworkMode.OFFLINE -> false
+            NetworkMode.ONLINE -> true
+            NetworkMode.AUTO -> onlineClient.isNetworkAvailable() && onlineClient.hasAnyApiKey()
+        }
+    }
+
+    private fun refreshStatusText() {
+        val route = if (shouldUseOnline()) "ONLINE CLOUD READY" else if (offlineModelReady) "OFFLINE ($activeModelName)" else "Loading Offline AI..."
+        tvStatus.text = "Mode: ${networkMode.name} -> $route"
+    }
+
     private fun bootBundledOfflineModel() {
-        btnSend.isEnabled = false
-        cardSetupBanner.visibility = View.GONE
         lifecycleScope.launch {
             try {
-                // Check if user already downloaded a larger model; otherwise unpack bundled GGUF from APK assets
                 val downloaded = ModelHub.listDownloadedGgufModels(this@MainActivity)
                 val targetModel: File = if (downloaded.any { it.name != "omniedge_bundled.gguf" }) {
                     downloaded.first { it.name != "omniedge_bundled.gguf" }
                 } else {
                     extractBundledGgufIfNeeded()
                 }
-
-                val isBundled = targetModel.name == "omniedge_bundled.gguf"
                 var sha: String? = null
-                if (isBundled) {
-                    tvStatus.text = "Verifying built-in AI SHA-256 integrity..."
+                if (targetModel.name == "omniedge_bundled.gguf") {
+                    tvStatus.text = "Verifying built-in AI SHA-256..."
                     val (ok, actualSha) = withContext(Dispatchers.IO) {
                         integrityGuard.verifyFileAgainstAssetManifest("model/bundled_manifest.json", targetModel)
                     }
                     if (!ok) {
-                        // Re-extract cleanly if partially copied earlier
                         targetModel.delete()
-                        val reExtracted = extractBundledGgufIfNeeded()
+                        val re = extractBundledGgufIfNeeded()
                         val (ok2, sha2) = withContext(Dispatchers.IO) {
-                            integrityGuard.verifyFileAgainstAssetManifest("model/bundled_manifest.json", reExtracted)
+                            integrityGuard.verifyFileAgainstAssetManifest("model/bundled_manifest.json", re)
                         }
                         if (!ok2) {
-                            tvStatus.text = "INTEGRITY ALERT: Bundled model hash mismatch!"
-                            addAssistantMsg("", "Integrity verification failed ($sha2).", IntegrityVerdict.UNSAFE_BLOCK)
+                            tvStatus.text = "INTEGRITY ALERT: Hash mismatch!"
                             return@launch
                         }
                         sha = sha2
-                    } else {
-                        sha = actualSha
-                    }
+                    } else sha = actualSha
                 }
                 loadGgufIntoLlama(targetModel, precomputedSha = sha)
             } catch (e: Exception) {
-                tvStatus.text = "Startup error: ${e.message}"
-                addAssistantMsg("", "Startup error: ${e.message}", IntegrityVerdict.VERIFY_FACTS)
+                tvStatus.text = "Offline init: ${e.message}"
             }
         }
     }
@@ -175,12 +319,8 @@ class MainActivity : AppCompatActivity() {
         val manifestText = assets.open("model/bundled_manifest.json").bufferedReader().use { it.readText() }
         val expectedSize = JSONObject(manifestText).getLong("size_bytes")
         val outFile = File(ModelHub.modelsDir(this@MainActivity), "omniedge_bundled.gguf")
-        if (outFile.exists() && outFile.length() == expectedSize) {
-            return@withContext outFile
-        }
-        runOnUiThread {
-            tvStatus.text = "Unpacking built-in offline AI model (87 MB)..."
-        }
+        if (outFile.exists() && outFile.length() == expectedSize) return@withContext outFile
+
         val tmp = File(ModelHub.modelsDir(this@MainActivity), "omniedge_bundled.gguf.tmp")
         assets.open("model/omniedge_bundled.gguf").use { input ->
             FileOutputStream(tmp).use { output ->
@@ -195,7 +335,7 @@ class MainActivity : AppCompatActivity() {
                     val now = System.currentTimeMillis()
                     if (now - lastUi > 200L) {
                         val pct = ((copied * 100L) / expectedSize.coerceAtLeast(1L)).toInt()
-                        runOnUiThread { tvStatus.text = "Preparing offline AI inside APK... $pct%" }
+                        runOnUiThread { tvStatus.text = "Preparing Offline AI... $pct%" }
                         lastUi = now
                     }
                 }
@@ -207,9 +347,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private suspend fun loadGgufIntoLlama(file: File, precomputedSha: String? = null) {
-        btnSend.isEnabled = false
-        modelReady = false
-        tvStatus.text = "Initializing C++ ARM64 engine & loading ${file.name}..."
+        offlineModelReady = false
+        tvStatus.text = "Loading C++ ARM64 engine..."
         try {
             val sha = precomputedSha ?: withContext(Dispatchers.IO) {
                 integrityGuard.computeSha256(file.inputStream())
@@ -222,77 +361,36 @@ class MainActivity : AppCompatActivity() {
                     it is InferenceEngine.State.ModelReady ||
                     it is InferenceEngine.State.Error
             }
-            if (curState is InferenceEngine.State.Error) {
-                throw curState.exception
-            }
-            if (curState is InferenceEngine.State.ModelReady) {
-                llamaEngine.cleanUp()
-            }
+            if (curState is InferenceEngine.State.Error) throw curState.exception
+            if (curState is InferenceEngine.State.ModelReady) llamaEngine.cleanUp()
 
             llamaEngine.loadModel(file.absolutePath)
             llamaEngine.setSystemPrompt(
-                "You are OmniEdge AI, a helpful, concise, private on-device AI assistant with Integrity Guard. " +
-                    "Answer accurately and clearly. Never fabricate live real-time data offline."
+                "You are OmniEdge AI, a helpful, honest, private on-device AI assistant. Answer clearly and concisely."
             )
-            activeModelName = if (file.name == "omniedge_bundled.gguf") "Built-In AI (SmolLM2-135M IQ4)" else file.name
-            modelReady = true
-            tvStatus.text = "$activeModelName Ready • 100% Offline"
-            btnSend.isEnabled = true
+            activeModelName = if (file.name == "omniedge_bundled.gguf") "Built-In SmolLM2-135M" else file.name
+            offlineModelReady = true
+            refreshStatusText()
 
             if (messages.isEmpty()) {
+                val cloudHint = if (onlineClient.hasAnyApiKey()) {
+                    "Online Cloud Key ACTIVE (Gemini / HuggingFace ready for full Coding, Image & Video!)"
+                } else {
+                    "Online Mode ke liye upar KEYS button me apni free Gemini ya HuggingFace API Key daalein (Image, Video & Deep Coding ke liye)."
+                }
                 addAssistantMsg(
                     prompt = "",
-                    content = "नमस्ते! **OmniEdge AI v3** पूरी तरह तैयार है — **100% ऑफ़लाइन**, बिना किसी अलग डाउनलोड के!\n\n" +
-                        "• **Engine:** Native C++ ARM64 `llama.cpp`\n" +
-                        "• **Built-in Model:** $activeModelName\n" +
-                        "• **SHA-256 Verified:** `${sha.take(12)}...`\n" +
-                        "• **Teach AI:** किसी भी जवाब पर `Teach AI` दबाकर मुझे नई बातें सिखा सकते हैं। *(बड़े Qwen 3.5 / Gemma 4 मॉडल के लिए ऊपर `MODELS` दबाएँ)*",
+                    content = "**OmniEdge AI v4 (Offline + Online + Voice)** ready!\n\n" +
+                        "• **Offline Engine:** $activeModelName (SHA-256 `${sha.take(10)}...`)\n" +
+                        "• **Online Engine:** $cloudHint\n" +
+                        "• **Voice AI:** Neeche **MIC** dabakar Hindi/English me bolein, aur upar **Speak** on karke jawab sunein.",
                     verdict = IntegrityVerdict.SAFE,
-                    metrics = "Ready Offline"
+                    metrics = "Hybrid Ready"
                 )
             }
         } catch (e: Exception) {
-            modelReady = false
-            tvStatus.text = "Engine error: ${e.message}"
-            btnSend.isEnabled = true
-            addAssistantMsg(
-                prompt = "",
-                content = "Model load failed: ${e.message}\n\nPlease check SHIELD or MODELS.",
-                verdict = IntegrityVerdict.VERIFY_FACTS
-            )
-        }
-    }
-
-    private fun startModelDownload(spec: MobileModelSpec) {
-        cardSetupBanner.visibility = View.VISIBLE
-        progressDownload.visibility = View.VISIBLE
-        progressDownload.progress = 0
-        btnQuickDownload.text = "Cancel Download"
-        tvSetupTitle.text = "Downloading ${spec.title}..."
-        tvStatus.text = "Downloading ${spec.fileName}..."
-
-        downloadJob = lifecycleScope.launch {
-            try {
-                val (file, sha) = ModelHub.downloadModel(this@MainActivity, spec) { done, total ->
-                    val pct = ((done * 100L) / total.coerceAtLeast(1L)).toInt().coerceIn(0, 100)
-                    val doneMb = done / (1024f * 1024f)
-                    val totalMb = total / (1024f * 1024f)
-                    runOnUiThread {
-                        progressDownload.progress = pct
-                        tvSetupDesc.text = "${"%.1f".format(doneMb)} / ${"%.1f".format(totalMb)} MB ($pct%)"
-                    }
-                }
-                cardSetupBanner.visibility = View.GONE
-                progressDownload.visibility = View.GONE
-                btnQuickDownload.text = "Download Qwen 3.5 (533 MB)"
-                loadGgufIntoLlama(file, precomputedSha = sha)
-            } catch (e: Exception) {
-                progressDownload.visibility = View.GONE
-                btnQuickDownload.text = "Retry Download"
-                tvSetupTitle.text = "Download cancelled or failed"
-                tvSetupDesc.text = e.message ?: "Check connection and retry."
-                tvStatus.text = "$activeModelName Active"
-            }
+            offlineModelReady = false
+            tvStatus.text = "Offline engine error: ${e.message}"
         }
     }
 
@@ -300,17 +398,12 @@ class MainActivity : AppCompatActivity() {
         val rawPrompt = etPrompt.text.toString().trim()
         if (rawPrompt.isEmpty()) return
 
-        if (!modelReady) {
-            Toast.makeText(this, "Model is still loading, please wait a moment...", Toast.LENGTH_SHORT).show()
-            return
-        }
-
+        val promptVerdict = integrityGuard.inspectPromptIntegrity(rawPrompt)
         etPrompt.setText("")
         messages.add(ChatMessage(isUser = true, promptForTraining = rawPrompt, content = rawPrompt))
         adapter.notifyItemInserted(messages.size - 1)
         rvChat.scrollToPosition(messages.size - 1)
 
-        val promptVerdict = integrityGuard.inspectPromptIntegrity(rawPrompt)
         if (promptVerdict == IntegrityVerdict.UNSAFE_BLOCK) {
             addAssistantMsg(
                 prompt = rawPrompt,
@@ -321,11 +414,33 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
+        val useOnline = shouldUseOnline()
+        if ((taskMode == TaskMode.IMAGE || taskMode == TaskMode.VIDEO) && !useOnline) {
+            if (!onlineClient.isNetworkAvailable()) {
+                addAssistantMsg(rawPrompt, "Image/Video generation ke liye internet (Online Mode) chahiye. Abhi aap offline hain.", IntegrityVerdict.VERIFY_FACTS)
+                return
+            }
+            if (!onlineClient.hasAnyApiKey()) {
+                addAssistantMsg(rawPrompt, "Image/Video generation ke liye upar KEYS button dabakar apni free Google Gemini ya HuggingFace API key add karein.", IntegrityVerdict.VERIFY_FACTS)
+                showApiKeysDialog()
+                return
+            }
+        }
+
+        if (!useOnline && !offlineModelReady) {
+            Toast.makeText(this, "Offline model is still loading, please wait...", Toast.LENGTH_SHORT).show()
+            return
+        }
+
         btnSend.isEnabled = false
         val replyMsg = ChatMessage(
             isUser = false,
             promptForTraining = rawPrompt,
-            content = "Thinking...",
+            content = when (taskMode) {
+                TaskMode.IMAGE -> "Generating image..."
+                TaskMode.VIDEO -> "Starting video generation..."
+                TaskMode.CHAT_CODE -> if (useOnline) "Thinking online..." else "Thinking offline..."
+            },
             verdict = promptVerdict
         )
         messages.add(replyMsg)
@@ -336,46 +451,89 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             try {
                 val memories = feedbackManager.findRelevantMemories(rawPrompt)
-                val augmentedPrompt = buildString {
-                    if (memories.isNotEmpty()) {
-                        append("[User-Taught Facts]\n")
-                        for ((q, a) in memories) {
-                            append("Q: ").append(q).append(" | A: ").append(a).append("\n")
+                val memoryBlock = if (memories.isNotEmpty()) {
+                    buildString {
+                        append("[User-Taught Knowledge]\n")
+                        for ((q, a) in memories) append("Q: ").append(q).append(" -> A: ").append(a).append("\n")
+                    }
+                } else ""
+
+                when (taskMode) {
+                    TaskMode.IMAGE -> {
+                        val t0 = System.currentTimeMillis()
+                        val (imgBytes, provider) = onlineClient.generateImage(rawPrompt)
+                        val sec = (System.currentTimeMillis() - t0) / 1000f
+                        replyMsg.imageBytes = imgBytes
+                        replyMsg.content = "Generated image for: \"$rawPrompt\""
+                        replyMsg.metrics = "$provider • ${"%.1f".format(sec)}s"
+                        replyMsg.verdict = IntegrityVerdict.SAFE
+                        adapter.notifyItemChanged(replyIdx)
+                        speakIfEnabled("Image ban gayi hai.")
+                    }
+                    TaskMode.VIDEO -> {
+                        val t0 = System.currentTimeMillis()
+                        val outFile = File(cacheDir, "omniedge_vid_${System.currentTimeMillis()}.mp4")
+                        val (vidFile, provider) = onlineClient.generateVideo(rawPrompt, outFile) { status ->
+                            runOnUiThread {
+                                replyMsg.content = status
+                                adapter.notifyItemChanged(replyIdx)
+                            }
                         }
-                        append("\n")
+                        val sec = (System.currentTimeMillis() - t0) / 1000f
+                        replyMsg.videoFile = vidFile
+                        replyMsg.content = "Video ready (${vidFile.length() / 1024} KB). Tap Play or Save!"
+                        replyMsg.metrics = "$provider • ${"%.1f".format(sec)}s"
+                        replyMsg.verdict = IntegrityVerdict.SAFE
+                        adapter.notifyItemChanged(replyIdx)
+                        speakIfEnabled("Video taiyaar hai.")
                     }
-                    if (!switchThinking.isChecked && activeModelName.contains("Qwen", ignoreCase = true)) {
-                        append("/no_think\n")
+                    TaskMode.CHAT_CODE -> {
+                        if (useOnline) {
+                            val t0 = System.currentTimeMillis()
+                            val sys = "You are OmniEdge AI (combining Gemma 4 & Qwen 3.5 capabilities). Be fast, accurate, expert at coding, and respond in the user's language (Hindi, Hinglish, or English).\n$memoryBlock"
+                            val (ans, provider) = onlineClient.chatOrCode(rawPrompt, sys)
+                            val sec = (System.currentTimeMillis() - t0) / 1000f
+                            val (thinkPart, cleanAns) = splitThinking(ans)
+                            val finalOut = cleanAns.ifBlank { ans }
+                            replyMsg.thinking = if (switchThinking.isChecked) thinkPart else ""
+                            replyMsg.content = finalOut
+                            replyMsg.metrics = "$provider • ${"%.2f".format(sec)}s"
+                            replyMsg.verdict = integrityGuard.inspectOutputIntegrity(finalOut, 0, promptVerdict)
+                            adapter.notifyItemChanged(replyIdx)
+                            speakIfEnabled(finalOut)
+                        } else {
+                            val augmentedPrompt = buildString {
+                                if (memoryBlock.isNotBlank()) append(memoryBlock).append("\n")
+                                if (!switchThinking.isChecked && activeModelName.contains("Qwen", ignoreCase = true)) {
+                                    append("/no_think\n")
+                                }
+                                append(rawPrompt)
+                            }
+                            val fullOut = StringBuilder()
+                            var tokenCount = 0
+                            val startNs = System.nanoTime()
+                            llamaEngine.sendUserPrompt(augmentedPrompt, predictLength = 384).collect { piece ->
+                                fullOut.append(piece)
+                                tokenCount++
+                                val (thinkPart, ansPart) = splitThinking(fullOut.toString())
+                                replyMsg.thinking = if (switchThinking.isChecked) thinkPart else ""
+                                replyMsg.content = ansPart.ifBlank { if (thinkPart.isNotBlank()) "..." else "" }
+                                adapter.notifyItemChanged(replyIdx)
+                                rvChat.scrollToPosition(replyIdx)
+                            }
+                            val elapsedSec = maxOf(0.01f, (System.nanoTime() - startNs) / 1e9f)
+                            val (thinkPart, ansPart) = splitThinking(fullOut.toString())
+                            val finalAns = ansPart.ifBlank { fullOut.toString() }.trim()
+                            replyMsg.thinking = if (switchThinking.isChecked) thinkPart else ""
+                            replyMsg.content = finalAns.ifBlank { "(No output)" }
+                            replyMsg.metrics = "Offline • $tokenCount tok • ${"%.1f".format(tokenCount / elapsedSec)} tok/s"
+                            replyMsg.verdict = integrityGuard.inspectOutputIntegrity(finalAns, 0, promptVerdict)
+                            adapter.notifyItemChanged(replyIdx)
+                            speakIfEnabled(finalAns)
+                        }
                     }
-                    append(rawPrompt)
                 }
-
-                val fullOut = StringBuilder()
-                var tokenCount = 0
-                val startNs = System.nanoTime()
-
-                llamaEngine.sendUserPrompt(augmentedPrompt, predictLength = 384).collect { piece ->
-                    fullOut.append(piece)
-                    tokenCount++
-                    val raw = fullOut.toString()
-                    val (thinkPart, ansPart) = splitThinking(raw)
-                    replyMsg.thinking = if (switchThinking.isChecked) thinkPart else ""
-                    replyMsg.content = ansPart.ifBlank { if (thinkPart.isNotBlank()) "..." else "" }
-                    adapter.notifyItemChanged(replyIdx)
-                    rvChat.scrollToPosition(replyIdx)
-                }
-
-                val elapsedSec = maxOf(0.01f, (System.nanoTime() - startNs) / 1e9f)
-                val (thinkPart, ansPart) = splitThinking(fullOut.toString())
-                val finalAns = ansPart.ifBlank { fullOut.toString() }.trim()
-                val finalVerdict = integrityGuard.inspectOutputIntegrity(finalAns, 0, promptVerdict)
-
-                replyMsg.thinking = if (switchThinking.isChecked) thinkPart else ""
-                replyMsg.content = finalAns.ifBlank { "(No output generated)" }
-                replyMsg.verdict = finalVerdict
-                replyMsg.metrics = "$tokenCount tok • ${"%.1f".format(tokenCount / elapsedSec)} tok/s"
-                adapter.notifyItemChanged(replyIdx)
-                integrityGuard.encryptVaultNote("${rawPrompt.take(40)} -> ${finalVerdict.label}")
+                integrityGuard.encryptVaultNote("${rawPrompt.take(35)} -> ${replyMsg.verdict.label}")
             } catch (e: Exception) {
                 replyMsg.content = "Error: ${e.message}"
                 replyMsg.verdict = IntegrityVerdict.VERIFY_FACTS
@@ -393,48 +551,130 @@ class MainActivity : AppCompatActivity() {
             val ans = raw.substringAfter("</think>").trim()
             think to ans
         } else if (raw.contains("<think>")) {
-            val think = raw.substringAfter("<think>").trim()
-            think to ""
+            raw.substringAfter("<think>").trim() to ""
         } else {
             "" to raw.trim()
         }
     }
 
-    private fun addAssistantMsg(
-        prompt: String,
-        content: String,
-        verdict: IntegrityVerdict,
-        metrics: String = "Verified"
-    ) {
-        messages.add(
-            ChatMessage(
-                isUser = false,
-                promptForTraining = prompt,
-                content = content,
-                verdict = verdict,
-                metrics = metrics
-            )
-        )
+    private fun addAssistantMsg(prompt: String, content: String, verdict: IntegrityVerdict, metrics: String = "Verified") {
+        messages.add(ChatMessage(isUser = false, promptForTraining = prompt, content = content, verdict = verdict, metrics = metrics))
         adapter.notifyItemInserted(messages.size - 1)
+    }
+
+    private fun showApiKeysDialog() {
+        val cur = onlineClient.loadConfig()
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(40, 20, 40, 10)
+        }
+        val etGemini = EditText(this).apply {
+            hint = "Google Gemini API Key (Chat, Code, Imagen, Veo)"
+            setText(cur.geminiApiKey)
+        }
+        val etHf = EditText(this).apply {
+            hint = "HuggingFace Token (Qwen 3.5 / Gemma 4 / FLUX)"
+            setText(cur.hfToken)
+        }
+        val etModel = EditText(this).apply {
+            hint = "HF / OpenAI Model ID (e.g. Qwen/Qwen3.5-27B)"
+            setText(cur.customModel)
+        }
+        val etCustomUrl = EditText(this).apply {
+            hint = "Optional Custom OpenAI Base URL"
+            setText(cur.customBaseUrl)
+        }
+        val etCustomKey = EditText(this).apply {
+            hint = "Optional Custom API Key"
+            setText(cur.customApiKey)
+        }
+        container.addView(etGemini)
+        container.addView(etHf)
+        container.addView(etModel)
+        container.addView(etCustomUrl)
+        container.addView(etCustomKey)
+
+        AlertDialog.Builder(this)
+            .setTitle("Online AI Keys (AES-256 Encrypted)")
+            .setView(container)
+            .setPositiveButton("Save Keys") { _, _ ->
+                onlineClient.saveConfig(
+                    CloudConfig(
+                        geminiApiKey = etGemini.text.toString(),
+                        hfToken = etHf.text.toString(),
+                        customModel = etModel.text.toString(),
+                        customBaseUrl = etCustomUrl.text.toString(),
+                        customApiKey = etCustomKey.text.toString()
+                    )
+                )
+                refreshStatusText()
+                Toast.makeText(this, "API Keys encrypted & saved!", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showVideoPlayerDialog(videoFile: File) {
+        val vv = VideoView(this).apply {
+            setVideoPath(videoFile.absolutePath)
+            setOnPreparedListener { mp ->
+                mp.isLooping = true
+                start()
+            }
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Generated Video")
+            .setView(vv)
+            .setPositiveButton("Close", null)
+            .show()
+    }
+
+    private fun saveMediaToGallery(msg: ChatMessage) {
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                if (msg.imageBytes != null) {
+                    val name = "OmniEdge_${System.currentTimeMillis()}.png"
+                    val values = ContentValues().apply {
+                        put(MediaStore.Images.Media.DISPLAY_NAME, name)
+                        put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/OmniEdgeAI")
+                        }
+                    }
+                    val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)!!
+                    contentResolver.openOutputStream(uri)?.use { it.write(msg.imageBytes) }
+                    withContext(Dispatchers.Main) { Toast.makeText(this@MainActivity, "Saved to Pictures/OmniEdgeAI!", Toast.LENGTH_SHORT).show() }
+                } else if (msg.videoFile != null) {
+                    val name = "OmniEdge_${System.currentTimeMillis()}.mp4"
+                    val values = ContentValues().apply {
+                        put(MediaStore.Video.Media.DISPLAY_NAME, name)
+                        put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/OmniEdgeAI")
+                        }
+                    }
+                    val uri = contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)!!
+                    contentResolver.openOutputStream(uri)?.use { out -> msg.videoFile!!.inputStream().use { it.copyTo(out) } }
+                    withContext(Dispatchers.Main) { Toast.makeText(this@MainActivity, "Saved to Movies/OmniEdgeAI!", Toast.LENGTH_SHORT).show() }
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) { Toast.makeText(this@MainActivity, "Save failed: ${e.message}", Toast.LENGTH_LONG).show() }
+            }
+        }
     }
 
     private fun showIntegrityAuditDialog() {
         val audit = integrityGuard.runDeviceAudit(modelVerified, activeModelSha256)
         val report = """
-            • Active Model: $activeModelName
+            • Mode: ${networkMode.name} (Cloud Key: ${if (onlineClient.hasAnyApiKey()) "CONFIGURED" else "NOT SET"})
+            • Offline Model: $activeModelName
             • SHA-256 Verified: ${if (audit.modelVerified) "PASS (${audit.modelSha256Short})" else "PENDING"}
-            • APK Signature Digest: ${audit.apkSignatureSha256Short}
-            • Root / su Binaries: ${if (audit.rootDetected) "DETECTED (Caution)" else "CLEAN"}
+            • APK Signature: ${audit.apkSignatureSha256Short}
+            • Root / su Check: ${if (audit.rootDetected) "DETECTED" else "CLEAN"}
             • KeyStore AES-256 Vault: ${if (audit.vaultEncrypted) "ACTIVE" else "UNAVAILABLE"}
             • On-Device Taught Facts: ${feedbackManager.countExamples()} entries
-            • Telemetry: ZERO (Inference 100% Offline)
         """.trimIndent()
-
-        AlertDialog.Builder(this)
-            .setTitle("OmniEdge Integrity Shield")
-            .setMessage(report)
-            .setPositiveButton("OK", null)
-            .show()
+        AlertDialog.Builder(this).setTitle("OmniEdge Integrity Shield").setMessage(report).setPositiveButton("OK", null).show()
     }
 
     private fun showModelsAndTrainingDialog() {
@@ -444,70 +684,73 @@ class MainActivity : AppCompatActivity() {
 
         for (f in downloaded) {
             val mb = f.length() / (1024 * 1024)
-            val label = if (f.name == "omniedge_bundled.gguf") "Built-In Model (SmolLM2-135M, $mb MB)" else "${f.name} ($mb MB)"
-            items.add("Load: $label")
-            actions.add {
-                cardSetupBanner.visibility = View.GONE
-                lifecycleScope.launch { loadGgufIntoLlama(f) }
-            }
+            val label = if (f.name == "omniedge_bundled.gguf") "Built-In SmolLM2-135M ($mb MB)" else "${f.name} ($mb MB)"
+            items.add("Load Offline: $label")
+            actions.add { lifecycleScope.launch { loadGgufIntoLlama(f) } }
         }
         for (spec in ModelHub.catalog) {
             if (downloaded.none { it.name == spec.fileName }) {
-                items.add("Upgrade (Optional): ${spec.title} (${spec.sizeMb} MB)")
+                items.add("Download Offline: ${spec.title} (${spec.sizeMb} MB)")
                 actions.add { startModelDownload(spec) }
             }
         }
-        items.add("Import Local .gguf File from Phone Storage")
+        items.add("Import Local .gguf File")
         actions.add { ggufPicker.launch(arrayOf("*/*")) }
-
+        items.add("Configure Online API Keys (Gemini / HuggingFace)")
+        actions.add { showApiKeysDialog() }
         items.add("Export LoRA Training Data (${feedbackManager.countExamples()} samples)")
         actions.add { exportTrainingDataDialog() }
 
-        AlertDialog.Builder(this)
-            .setTitle("Models & Continuous Training")
-            .setItems(items.toTypedArray()) { _, which -> actions[which].invoke() }
-            .show()
+        AlertDialog.Builder(this).setTitle("Models, Cloud & Training").setItems(items.toTypedArray()) { _, w -> actions[w].invoke() }.show()
+    }
+
+    private fun startModelDownload(spec: MobileModelSpec) {
+        cardSetupBanner.visibility = View.VISIBLE
+        progressDownload.progress = 0
+        tvSetupTitle.text = "Downloading ${spec.title}..."
+        downloadJob = lifecycleScope.launch {
+            try {
+                val (file, sha) = ModelHub.downloadModel(this@MainActivity, spec) { done, total ->
+                    val pct = ((done * 100L) / total.coerceAtLeast(1L)).toInt().coerceIn(0, 100)
+                    runOnUiThread {
+                        progressDownload.progress = pct
+                        tvSetupDesc.text = "${"%.1f".format(done / 1048576f)} / ${"%.1f".format(total / 1048576f)} MB ($pct%)"
+                    }
+                }
+                cardSetupBanner.visibility = View.GONE
+                loadGgufIntoLlama(file, precomputedSha = sha)
+            } catch (e: Exception) {
+                cardSetupBanner.visibility = View.GONE
+                Toast.makeText(this@MainActivity, "Download error: ${e.message}", Toast.LENGTH_LONG).show()
+            }
+        }
     }
 
     private fun importLocalGguf(uri: Uri) {
         lifecycleScope.launch {
-            btnSend.isEnabled = false
-            tvStatus.text = "Importing .gguf into private storage..."
+            tvStatus.text = "Importing .gguf..."
             try {
                 val dst = File(ModelHub.modelsDir(this@MainActivity), "custom_${System.currentTimeMillis()}.gguf")
                 withContext(Dispatchers.IO) {
-                    contentResolver.openInputStream(uri)?.use { input ->
-                        dst.outputStream().use { output -> input.copyTo(output) }
-                    }
+                    contentResolver.openInputStream(uri)?.use { input -> dst.outputStream().use { output -> input.copyTo(output) } }
                 }
-                cardSetupBanner.visibility = View.GONE
                 loadGgufIntoLlama(dst)
             } catch (e: Exception) {
                 Toast.makeText(this@MainActivity, "Import failed: ${e.message}", Toast.LENGTH_LONG).show()
-                btnSend.isEnabled = true
             }
         }
     }
 
     private fun showTeachDialog(msg: ChatMessage) {
-        val input = EditText(this).apply {
-            setText(msg.content)
-            hint = "Enter the ideal answer to teach your AI..."
-        }
+        val input = EditText(this).apply { setText(msg.content) }
         AlertDialog.Builder(this)
             .setTitle("Teach Better Answer (Live Memory + LoRA)")
             .setView(input)
             .setPositiveButton("Teach & Save") { _, _ ->
                 val ideal = input.text.toString().trim()
                 if (ideal.isNotEmpty()) {
-                    val cnt = feedbackManager.recordExample(
-                        userPrompt = msg.promptForTraining,
-                        assistantResponse = ideal,
-                        thinking = msg.thinking,
-                        integrityLabel = 0,
-                        sourceTag = "android_user_correction"
-                    )
-                    Toast.makeText(this, "AI learned this fact! ($cnt total)", Toast.LENGTH_SHORT).show()
+                    val cnt = feedbackManager.recordExample(msg.promptForTraining, ideal, msg.thinking, 0, "android_user_correction")
+                    Toast.makeText(this, "Learned! ($cnt total)", Toast.LENGTH_SHORT).show()
                 }
             }
             .setNegativeButton("Cancel", null)
@@ -516,15 +759,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun exportTrainingDataDialog() {
         val file = feedbackManager.getExportPath()
-        val preview = feedbackManager.readAllPreview(5)
         AlertDialog.Builder(this)
             .setTitle("LoRA Dataset (${feedbackManager.countExamples()} rows)")
-            .setMessage("Path:\n${file.absolutePath}\n\nRecent entries:\n$preview")
+            .setMessage("Path:\n${file.absolutePath}\n\n${feedbackManager.readAllPreview(5)}")
             .setPositiveButton("Share JSONL") { _, _ ->
-                if (!file.exists()) {
-                    Toast.makeText(this, "No feedback saved yet.", Toast.LENGTH_SHORT).show()
-                    return@setPositiveButton
-                }
+                if (!file.exists()) return@setPositiveButton
                 val share = Intent(Intent.ACTION_SEND).apply {
                     type = "text/plain"
                     putExtra(Intent.EXTRA_TEXT, file.readText())
@@ -537,6 +776,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        tts?.shutdown()
         runCatching { llamaEngine.destroy() }
     }
 }

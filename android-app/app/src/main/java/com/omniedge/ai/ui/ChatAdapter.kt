@@ -1,15 +1,18 @@
 package com.omniedge.ai.ui
 
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
 import com.omniedge.ai.R
 import com.omniedge.ai.integrity.IntegrityVerdict
+import java.io.File
 
 data class ChatMessage(
     val isUser: Boolean,
@@ -17,13 +20,18 @@ data class ChatMessage(
     var content: String,
     var thinking: String = "",
     var verdict: IntegrityVerdict = IntegrityVerdict.SAFE,
-    var metrics: String = ""
+    var metrics: String = "",
+    var imageBytes: ByteArray? = null,
+    var videoFile: File? = null
 )
 
 class ChatAdapter(
     private val items: List<ChatMessage>,
     private val onApproveTrain: (ChatMessage) -> Unit,
-    private val onTeachBetter: (ChatMessage) -> Unit
+    private val onTeachBetter: (ChatMessage) -> Unit,
+    private val onCopyText: (ChatMessage) -> Unit,
+    private val onSaveMedia: (ChatMessage) -> Unit,
+    private val onPlayVideo: (ChatMessage) -> Unit
 ) : RecyclerView.Adapter<ChatAdapter.Holder>() {
 
     class Holder(view: View) : RecyclerView.ViewHolder(view) {
@@ -31,9 +39,13 @@ class ChatAdapter(
         val tvRole: TextView = view.findViewById(R.id.tvRole)
         val tvBadge: TextView = view.findViewById(R.id.tvIntegrityBadge)
         val tvThinking: TextView = view.findViewById(R.id.tvThinking)
+        val ivGenerated: ImageView = view.findViewById(R.id.ivGenerated)
+        val btnPlayVideo: Button = view.findViewById(R.id.btnPlayVideo)
         val tvMessage: TextView = view.findViewById(R.id.tvMessage)
         val rowActions: LinearLayout = view.findViewById(R.id.rowActions)
         val tvMetrics: TextView = view.findViewById(R.id.tvMetrics)
+        val btnCopy: Button = view.findViewById(R.id.btnCopy)
+        val btnSaveMedia: Button = view.findViewById(R.id.btnSaveMedia)
         val btnGood: Button = view.findViewById(R.id.btnGood)
         val btnTeach: Button = view.findViewById(R.id.btnTeach)
     }
@@ -53,6 +65,8 @@ class ChatAdapter(
             h.tvRole.setTextColor(Color.parseColor("#93C5FD"))
             h.tvBadge.visibility = View.GONE
             h.tvThinking.visibility = View.GONE
+            h.ivGenerated.visibility = View.GONE
+            h.btnPlayVideo.visibility = View.GONE
             h.rowActions.visibility = View.GONE
         } else {
             h.card.setBackgroundColor(Color.parseColor("#1E293B"))
@@ -80,8 +94,33 @@ class ChatAdapter(
             } else {
                 h.tvThinking.visibility = View.GONE
             }
+
+            val img = item.imageBytes
+            if (img != null) {
+                val bmp = BitmapFactory.decodeByteArray(img, 0, img.size)
+                if (bmp != null) {
+                    h.ivGenerated.setImageBitmap(bmp)
+                    h.ivGenerated.visibility = View.VISIBLE
+                } else {
+                    h.ivGenerated.visibility = View.GONE
+                }
+            } else {
+                h.ivGenerated.visibility = View.GONE
+            }
+
+            if (item.videoFile != null) {
+                h.btnPlayVideo.visibility = View.VISIBLE
+                h.btnPlayVideo.setOnClickListener { onPlayVideo(item) }
+            } else {
+                h.btnPlayVideo.visibility = View.GONE
+            }
+
+            h.btnSaveMedia.visibility = if (img != null || item.videoFile != null) View.VISIBLE else View.GONE
+            h.btnSaveMedia.setOnClickListener { onSaveMedia(item) }
+
             h.rowActions.visibility = View.VISIBLE
             h.tvMetrics.text = item.metrics
+            h.btnCopy.setOnClickListener { onCopyText(item) }
             h.btnGood.setOnClickListener { onApproveTrain(item) }
             h.btnTeach.setOnClickListener { onTeachBetter(item) }
         }
