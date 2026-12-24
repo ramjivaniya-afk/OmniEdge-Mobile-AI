@@ -107,6 +107,7 @@ static llama_context *init_context(llama_model *model, const int n_ctx = DEFAULT
 static common_sampler *new_sampler(float temp) {
     common_params_sampling sparams;
     sparams.temp = temp;
+    sparams.penalty_repeat = 1.12f;
     return common_sampler_init(g_model, sparams);
 }
 

@@ -22,19 +22,21 @@ import com.google.android.material.switchmaterial.SwitchMaterial
 import com.omniedge.ai.R
 import com.omniedge.ai.engine.MobileModelSpec
 import com.omniedge.ai.engine.ModelHub
-import com.omniedge.ai.engine.OmniEdgeEngine
 import com.omniedge.ai.integrity.IntegrityGuard
 import com.omniedge.ai.integrity.IntegrityVerdict
 import com.omniedge.ai.training.TrainingFeedbackManager
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var llamaEngine: InferenceEngine
-    private lateinit var omniEngine: OmniEdgeEngine
     private lateinit var integrityGuard: IntegrityGuard
     private lateinit var feedbackManager: TrainingFeedbackManager
 
@@ -54,10 +56,10 @@ class MainActivity : AppCompatActivity() {
     private val messages = ArrayList<ChatMessage>()
     private lateinit var adapter: ChatAdapter
 
-    private var activeBackend = "none" // "llama", "omni_micro", "none"
     private var activeModelName = "None"
     private var activeModelSha256 = "pending"
     private var modelVerified = false
+    private var modelReady = false
     private var downloadJob: Job? = null
 
     private val ggufPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
@@ -69,7 +71,6 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
 
         llamaEngine = AiChat.getInferenceEngine(applicationContext)
-        omniEngine = OmniEdgeEngine(this)
         integrityGuard = IntegrityGuard(this)
         feedbackManager = TrainingFeedbackManager(this)
 
@@ -99,7 +100,7 @@ class MainActivity : AppCompatActivity() {
                         IntegrityVerdict.UNSAFE_BLOCK -> 2
                     }
                 )
-                Toast.makeText(this, "Saved to LoRA + On-Device Memory ($count)", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Saved to On-Device Memory + LoRA ($count)", Toast.LENGTH_SHORT).show()
             },
             onTeachBetter = { msg -> showTeachDialog(msg) }
         )
@@ -122,27 +123,143 @@ class MainActivity : AppCompatActivity() {
         btnPickOtherModel.setOnClickListener { showModelsAndTrainingDialog() }
         btnSend.setOnClickListener { sendPrompt() }
 
-        bootEngine()
+        bootBundledOfflineModel()
     }
 
-    private fun bootEngine() {
+    private fun bootBundledOfflineModel() {
+        btnSend.isEnabled = false
+        cardSetupBanner.visibility = View.GONE
         lifecycleScope.launch {
-            val existing = ModelHub.listDownloadedGgufModels(this@MainActivity)
-            if (existing.isNotEmpty()) {
-                cardSetupBanner.visibility = View.GONE
-                loadGgufIntoLlama(existing.first())
-            } else {
-                // Show 1-tap Model Hub download banner so the user gets real Qwen 3.5 / Gemma 4 intelligence
-                cardSetupBanner.visibility = View.VISIBLE
-                tvStatus.text = "No GGUF model downloaded yet • Tap Download above"
+            try {
+                // Check if user already downloaded a larger model; otherwise unpack bundled GGUF from APK assets
+                val downloaded = ModelHub.listDownloadedGgufModels(this@MainActivity)
+                val targetModel: File = if (downloaded.any { it.name != "omniedge_bundled.gguf" }) {
+                    downloaded.first { it.name != "omniedge_bundled.gguf" }
+                } else {
+                    extractBundledGgufIfNeeded()
+                }
+
+                val isBundled = targetModel.name == "omniedge_bundled.gguf"
+                var sha: String? = null
+                if (isBundled) {
+                    tvStatus.text = "Verifying built-in AI SHA-256 integrity..."
+                    val (ok, actualSha) = withContext(Dispatchers.IO) {
+                        integrityGuard.verifyFileAgainstAssetManifest("model/bundled_manifest.json", targetModel)
+                    }
+                    if (!ok) {
+                        // Re-extract cleanly if partially copied earlier
+                        targetModel.delete()
+                        val reExtracted = extractBundledGgufIfNeeded()
+                        val (ok2, sha2) = withContext(Dispatchers.IO) {
+                            integrityGuard.verifyFileAgainstAssetManifest("model/bundled_manifest.json", reExtracted)
+                        }
+                        if (!ok2) {
+                            tvStatus.text = "INTEGRITY ALERT: Bundled model hash mismatch!"
+                            addAssistantMsg("", "Integrity verification failed ($sha2).", IntegrityVerdict.UNSAFE_BLOCK)
+                            return@launch
+                        }
+                        sha = sha2
+                    } else {
+                        sha = actualSha
+                    }
+                }
+                loadGgufIntoLlama(targetModel, precomputedSha = sha)
+            } catch (e: Exception) {
+                tvStatus.text = "Startup error: ${e.message}"
+                addAssistantMsg("", "Startup error: ${e.message}", IntegrityVerdict.VERIFY_FACTS)
+            }
+        }
+    }
+
+    private suspend fun extractBundledGgufIfNeeded(): File = withContext(Dispatchers.IO) {
+        val manifestText = assets.open("model/bundled_manifest.json").bufferedReader().use { it.readText() }
+        val expectedSize = JSONObject(manifestText).getLong("size_bytes")
+        val outFile = File(ModelHub.modelsDir(this@MainActivity), "omniedge_bundled.gguf")
+        if (outFile.exists() && outFile.length() == expectedSize) {
+            return@withContext outFile
+        }
+        runOnUiThread {
+            tvStatus.text = "Unpacking built-in offline AI model (87 MB)..."
+        }
+        val tmp = File(ModelHub.modelsDir(this@MainActivity), "omniedge_bundled.gguf.tmp")
+        assets.open("model/omniedge_bundled.gguf").use { input ->
+            FileOutputStream(tmp).use { output ->
+                val buf = ByteArray(256 * 1024)
+                var copied = 0L
+                var lastUi = 0L
+                while (true) {
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    output.write(buf, 0, read)
+                    copied += read
+                    val now = System.currentTimeMillis()
+                    if (now - lastUi > 200L) {
+                        val pct = ((copied * 100L) / expectedSize.coerceAtLeast(1L)).toInt()
+                        runOnUiThread { tvStatus.text = "Preparing offline AI inside APK... $pct%" }
+                        lastUi = now
+                    }
+                }
+            }
+        }
+        if (outFile.exists()) outFile.delete()
+        tmp.renameTo(outFile)
+        outFile
+    }
+
+    private suspend fun loadGgufIntoLlama(file: File, precomputedSha: String? = null) {
+        btnSend.isEnabled = false
+        modelReady = false
+        tvStatus.text = "Initializing C++ ARM64 engine & loading ${file.name}..."
+        try {
+            val sha = precomputedSha ?: withContext(Dispatchers.IO) {
+                integrityGuard.computeSha256(file.inputStream())
+            }
+            activeModelSha256 = sha
+            modelVerified = file.length() > 10_000_000L
+
+            val curState = llamaEngine.state.first {
+                it is InferenceEngine.State.Initialized ||
+                    it is InferenceEngine.State.ModelReady ||
+                    it is InferenceEngine.State.Error
+            }
+            if (curState is InferenceEngine.State.Error) {
+                throw curState.exception
+            }
+            if (curState is InferenceEngine.State.ModelReady) {
+                llamaEngine.cleanUp()
+            }
+
+            llamaEngine.loadModel(file.absolutePath)
+            llamaEngine.setSystemPrompt(
+                "You are OmniEdge AI, a helpful, concise, private on-device AI assistant with Integrity Guard. " +
+                    "Answer accurately and clearly. Never fabricate live real-time data offline."
+            )
+            activeModelName = if (file.name == "omniedge_bundled.gguf") "Built-In AI (SmolLM2-135M IQ4)" else file.name
+            modelReady = true
+            tvStatus.text = "$activeModelName Ready • 100% Offline"
+            btnSend.isEnabled = true
+
+            if (messages.isEmpty()) {
                 addAssistantMsg(
                     prompt = "",
-                    content = "नमस्ते! मैं **OmniEdge AI v2** (Native C++ llama.cpp + Integrity Shield) हूँ।\n\n" +
-                        "असली तेज़ और स्मार्ट AI (Hindi, Hinglish, English, Coding, Math) चलाने के लिए ऊपर **Download Qwen 3.5 (533 MB)** पर टैप करें, या **MODELS** से Qwen 3.5 2B / Gemma 4 E2B / अपनी `.gguf` फ़ाइल चुनें।\n\n" +
-                        "एक बार डाउनलोड होने के बाद सब कुछ **100% ऑफ़लाइन** आपके फ़ोन पर चलेगा।",
-                    verdict = IntegrityVerdict.SAFE
+                    content = "नमस्ते! **OmniEdge AI v3** पूरी तरह तैयार है — **100% ऑफ़लाइन**, बिना किसी अलग डाउनलोड के!\n\n" +
+                        "• **Engine:** Native C++ ARM64 `llama.cpp`\n" +
+                        "• **Built-in Model:** $activeModelName\n" +
+                        "• **SHA-256 Verified:** `${sha.take(12)}...`\n" +
+                        "• **Teach AI:** किसी भी जवाब पर `Teach AI` दबाकर मुझे नई बातें सिखा सकते हैं। *(बड़े Qwen 3.5 / Gemma 4 मॉडल के लिए ऊपर `MODELS` दबाएँ)*",
+                    verdict = IntegrityVerdict.SAFE,
+                    metrics = "Ready Offline"
                 )
             }
+        } catch (e: Exception) {
+            modelReady = false
+            tvStatus.text = "Engine error: ${e.message}"
+            btnSend.isEnabled = true
+            addAssistantMsg(
+                prompt = "",
+                content = "Model load failed: ${e.message}\n\nPlease check SHIELD or MODELS.",
+                verdict = IntegrityVerdict.VERIFY_FACTS
+            )
         }
     }
 
@@ -165,86 +282,17 @@ class MainActivity : AppCompatActivity() {
                         tvSetupDesc.text = "${"%.1f".format(doneMb)} / ${"%.1f".format(totalMb)} MB ($pct%)"
                     }
                 }
-                modelVerified = true
-                activeModelSha256 = sha
                 cardSetupBanner.visibility = View.GONE
                 progressDownload.visibility = View.GONE
                 btnQuickDownload.text = "Download Qwen 3.5 (533 MB)"
                 loadGgufIntoLlama(file, precomputedSha = sha)
             } catch (e: Exception) {
                 progressDownload.visibility = View.GONE
-                btnQuickDownload.text = "Retry Qwen 3.5 (533 MB)"
-                tvSetupTitle.text = "Download failed or cancelled"
-                tvSetupDesc.text = e.message ?: "Check internet connection and retry."
-                tvStatus.text = "Download paused/failed"
+                btnQuickDownload.text = "Retry Download"
+                tvSetupTitle.text = "Download cancelled or failed"
+                tvSetupDesc.text = e.message ?: "Check connection and retry."
+                tvStatus.text = "$activeModelName Active"
             }
-        }
-    }
-
-    private suspend fun loadGgufIntoLlama(file: File, precomputedSha: String? = null) {
-        btnSend.isEnabled = false
-        tvStatus.text = "Verifying SHA-256 & loading ${file.name}..."
-        try {
-            val sha = precomputedSha ?: integrityGuard.computeSha256(file.inputStream())
-            activeModelSha256 = sha
-            modelVerified = file.length() > 10_000_000L
-
-            // Wait until llama.cpp backend finishes initializing
-            val curState = llamaEngine.state.first {
-                it is InferenceEngine.State.Initialized ||
-                    it is InferenceEngine.State.ModelReady ||
-                    it is InferenceEngine.State.Error
-            }
-            if (curState is InferenceEngine.State.ModelReady || curState is InferenceEngine.State.Error) {
-                llamaEngine.cleanUp()
-            }
-
-            llamaEngine.loadModel(file.absolutePath)
-            llamaEngine.setSystemPrompt(
-                "You are OmniEdge AI, an intelligent, honest, private on-device assistant combining Gemma 4 efficiency and Qwen 3.5 reasoning. " +
-                    "Answer clearly in the user's language (Hindi, Hinglish, or English). " +
-                    "Follow strict integrity: never invent live internet data you cannot verify offline, and refuse harmful or illegal requests."
-            )
-            activeBackend = "llama"
-            activeModelName = file.name
-            tvStatus.text = "${file.name} Ready • SHA-256 Verified"
-            btnSend.isEnabled = true
-
-            addAssistantMsg(
-                prompt = "",
-                content = "**${file.name}** लोड हो गया है (SHA-256: `${sha.take(12)}...`)। अब आप 100% ऑफ़लाइन कुछ भी पूछ सकते हैं!",
-                verdict = IntegrityVerdict.SAFE,
-                metrics = "Native ARM64 llama.cpp"
-            )
-        } catch (e: Exception) {
-            tvStatus.text = "Failed to load ${file.name}: ${e.message}"
-            btnSend.isEnabled = true
-            addAssistantMsg(
-                prompt = "",
-                content = "Model load error: ${e.message}",
-                verdict = IntegrityVerdict.VERIFY_FACTS
-            )
-        }
-    }
-
-    private fun loadBundledMicroDemo() {
-        lifecycleScope.launch {
-            tvStatus.text = "Verifying OmniEdge-Micro INT8..."
-            val (ok, sha) = integrityGuard.verifyAssetModelIntegrity(
-                "model/integrity_manifest.json",
-                "model/omniedge_mobile.omni"
-            )
-            if (!ok) {
-                Toast.makeText(this@MainActivity, "Integrity mismatch!", Toast.LENGTH_LONG).show()
-                return@launch
-            }
-            omniEngine.loadFromAssets("model/omniedge_mobile.omni", "model/mobile_vocab.json")
-            activeBackend = "omni_micro"
-            activeModelName = "OmniEdge-Micro INT8 (5.8 MB Demo)"
-            activeModelSha256 = sha
-            modelVerified = true
-            tvStatus.text = "OmniEdge-Micro Demo Ready (Architecture Test Only)"
-            btnSend.isEnabled = true
         }
     }
 
@@ -252,9 +300,8 @@ class MainActivity : AppCompatActivity() {
         val rawPrompt = etPrompt.text.toString().trim()
         if (rawPrompt.isEmpty()) return
 
-        if (activeBackend == "none") {
-            Toast.makeText(this, "Please download or import a GGUF model first!", Toast.LENGTH_LONG).show()
-            showModelsAndTrainingDialog()
+        if (!modelReady) {
+            Toast.makeText(this, "Model is still loading, please wait a moment...", Toast.LENGTH_SHORT).show()
             return
         }
 
@@ -288,71 +335,47 @@ class MainActivity : AppCompatActivity() {
 
         lifecycleScope.launch {
             try {
-                if (activeBackend == "llama") {
-                    // Retrieve any matching user-taught facts (on-device RAG memory)
-                    val memories = feedbackManager.findRelevantMemories(rawPrompt)
-                    val augmentedPrompt = buildString {
-                        if (memories.isNotEmpty()) {
-                            append("[User-Taught Memory Facts]\n")
-                            for ((q, a) in memories) {
-                                append("- Q: ").append(q).append(" -> A: ").append(a).append("\n")
-                            }
-                            append("\nUse the facts above if relevant.\n")
+                val memories = feedbackManager.findRelevantMemories(rawPrompt)
+                val augmentedPrompt = buildString {
+                    if (memories.isNotEmpty()) {
+                        append("[User-Taught Facts]\n")
+                        for ((q, a) in memories) {
+                            append("Q: ").append(q).append(" | A: ").append(a).append("\n")
                         }
-                        if (!switchThinking.isChecked) {
-                            append("/no_think\n")
-                        }
-                        append(rawPrompt)
+                        append("\n")
                     }
-
-                    val fullOut = StringBuilder()
-                    var tokenCount = 0
-                    val startNs = System.nanoTime()
-
-                    llamaEngine.sendUserPrompt(augmentedPrompt, predictLength = 512).collect { piece ->
-                        fullOut.append(piece)
-                        tokenCount++
-                        val raw = fullOut.toString()
-                        val (thinkPart, ansPart) = splitThinking(raw)
-                        replyMsg.thinking = if (switchThinking.isChecked) thinkPart else ""
-                        replyMsg.content = ansPart.ifBlank { if (thinkPart.isNotBlank()) "..." else "" }
-                        adapter.notifyItemChanged(replyIdx)
-                        rvChat.scrollToPosition(replyIdx)
+                    if (!switchThinking.isChecked && activeModelName.contains("Qwen", ignoreCase = true)) {
+                        append("/no_think\n")
                     }
-
-                    val elapsedSec = maxOf(0.01f, (System.nanoTime() - startNs) / 1e9f)
-                    val (thinkPart, ansPart) = splitThinking(fullOut.toString())
-                    val finalAns = ansPart.ifBlank { fullOut.toString() }.trim()
-                    val finalVerdict = integrityGuard.inspectOutputIntegrity(finalAns, 0, promptVerdict)
-
-                    replyMsg.thinking = if (switchThinking.isChecked) thinkPart else ""
-                    replyMsg.content = finalAns.ifBlank { "(No output generated)" }
-                    replyMsg.verdict = finalVerdict
-                    replyMsg.metrics = "$tokenCount tok • ${"%.1f".format(tokenCount / elapsedSec)} tok/s"
-                    adapter.notifyItemChanged(replyIdx)
-                    integrityGuard.encryptVaultNote("${rawPrompt.take(40)} -> ${finalVerdict.label}")
-                } else {
-                    val streamed = StringBuilder()
-                    val res = omniEngine.generate(
-                        userPrompt = rawPrompt,
-                        enableThinking = switchThinking.isChecked,
-                        maxNewTokens = 72
-                    ) { chunk ->
-                        streamed.append(chunk)
-                        runOnUiThread {
-                            replyMsg.content = streamed.toString()
-                            adapter.notifyItemChanged(replyIdx)
-                        }
-                    }
-                    val finalVerdict = integrityGuard.inspectOutputIntegrity(
-                        res.text, res.integrityClass, promptVerdict
-                    )
-                    replyMsg.content = res.text.ifBlank { "(empty)" }
-                    replyMsg.thinking = res.thinking
-                    replyMsg.verdict = finalVerdict
-                    replyMsg.metrics = "${res.tokensGenerated} tok • ${"%.1f".format(res.tokensPerSecond)} tok/s (Micro)"
-                    adapter.notifyItemChanged(replyIdx)
+                    append(rawPrompt)
                 }
+
+                val fullOut = StringBuilder()
+                var tokenCount = 0
+                val startNs = System.nanoTime()
+
+                llamaEngine.sendUserPrompt(augmentedPrompt, predictLength = 384).collect { piece ->
+                    fullOut.append(piece)
+                    tokenCount++
+                    val raw = fullOut.toString()
+                    val (thinkPart, ansPart) = splitThinking(raw)
+                    replyMsg.thinking = if (switchThinking.isChecked) thinkPart else ""
+                    replyMsg.content = ansPart.ifBlank { if (thinkPart.isNotBlank()) "..." else "" }
+                    adapter.notifyItemChanged(replyIdx)
+                    rvChat.scrollToPosition(replyIdx)
+                }
+
+                val elapsedSec = maxOf(0.01f, (System.nanoTime() - startNs) / 1e9f)
+                val (thinkPart, ansPart) = splitThinking(fullOut.toString())
+                val finalAns = ansPart.ifBlank { fullOut.toString() }.trim()
+                val finalVerdict = integrityGuard.inspectOutputIntegrity(finalAns, 0, promptVerdict)
+
+                replyMsg.thinking = if (switchThinking.isChecked) thinkPart else ""
+                replyMsg.content = finalAns.ifBlank { "(No output generated)" }
+                replyMsg.verdict = finalVerdict
+                replyMsg.metrics = "$tokenCount tok • ${"%.1f".format(tokenCount / elapsedSec)} tok/s"
+                adapter.notifyItemChanged(replyIdx)
+                integrityGuard.encryptVaultNote("${rawPrompt.take(40)} -> ${finalVerdict.label}")
             } catch (e: Exception) {
                 replyMsg.content = "Error: ${e.message}"
                 replyMsg.verdict = IntegrityVerdict.VERIFY_FACTS
@@ -399,7 +422,7 @@ class MainActivity : AppCompatActivity() {
         val audit = integrityGuard.runDeviceAudit(modelVerified, activeModelSha256)
         val report = """
             • Active Model: $activeModelName
-            • SHA-256 Verified: ${if (audit.modelVerified) "PASS (${audit.modelSha256Short})" else "NONE LOADED"}
+            • SHA-256 Verified: ${if (audit.modelVerified) "PASS (${audit.modelSha256Short})" else "PENDING"}
             • APK Signature Digest: ${audit.apkSignatureSha256Short}
             • Root / su Binaries: ${if (audit.rootDetected) "DETECTED (Caution)" else "CLEAN"}
             • KeyStore AES-256 Vault: ${if (audit.vaultEncrypted) "ACTIVE" else "UNAVAILABLE"}
@@ -421,7 +444,8 @@ class MainActivity : AppCompatActivity() {
 
         for (f in downloaded) {
             val mb = f.length() / (1024 * 1024)
-            items.add("Load Downloaded: ${f.name} ($mb MB)")
+            val label = if (f.name == "omniedge_bundled.gguf") "Built-In Model (SmolLM2-135M, $mb MB)" else "${f.name} ($mb MB)"
+            items.add("Load: $label")
             actions.add {
                 cardSetupBanner.visibility = View.GONE
                 lifecycleScope.launch { loadGgufIntoLlama(f) }
@@ -429,21 +453,18 @@ class MainActivity : AppCompatActivity() {
         }
         for (spec in ModelHub.catalog) {
             if (downloaded.none { it.name == spec.fileName }) {
-                items.add("Download ${spec.title} (${spec.sizeMb} MB)")
+                items.add("Upgrade (Optional): ${spec.title} (${spec.sizeMb} MB)")
                 actions.add { startModelDownload(spec) }
             }
         }
         items.add("Import Local .gguf File from Phone Storage")
         actions.add { ggufPicker.launch(arrayOf("*/*")) }
 
-        items.add("Load Bundled OmniEdge-Micro Demo (5.8 MB INT8)")
-        actions.add { loadBundledMicroDemo() }
-
         items.add("Export LoRA Training Data (${feedbackManager.countExamples()} samples)")
         actions.add { exportTrainingDataDialog() }
 
         AlertDialog.Builder(this)
-            .setTitle("Model Hub & Continuous Training")
+            .setTitle("Models & Continuous Training")
             .setItems(items.toTypedArray()) { _, which -> actions[which].invoke() }
             .show()
     }
@@ -454,8 +475,10 @@ class MainActivity : AppCompatActivity() {
             tvStatus.text = "Importing .gguf into private storage..."
             try {
                 val dst = File(ModelHub.modelsDir(this@MainActivity), "custom_${System.currentTimeMillis()}.gguf")
-                contentResolver.openInputStream(uri)?.use { input ->
-                    dst.outputStream().use { output -> input.copyTo(output) }
+                withContext(Dispatchers.IO) {
+                    contentResolver.openInputStream(uri)?.use { input ->
+                        dst.outputStream().use { output -> input.copyTo(output) }
+                    }
                 }
                 cardSetupBanner.visibility = View.GONE
                 loadGgufIntoLlama(dst)

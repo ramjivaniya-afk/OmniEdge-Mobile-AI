@@ -78,6 +78,22 @@ class IntegrityGuard(private val context: Context) {
         }
     }
 
+    fun verifyFileAgainstAssetManifest(
+        manifestAssetPath: String,
+        file: File
+    ): Pair<Boolean, String> {
+        return try {
+            val manifestText = context.assets.open(manifestAssetPath).bufferedReader().use { it.readText() }
+            val manifest = JSONObject(manifestText)
+            val expectedSha = manifest.getString("sha256")
+            val actualSha = computeSha256(file.inputStream())
+            val ok = expectedSha.equals(actualSha, ignoreCase = true)
+            ok to actualSha
+        } catch (e: Exception) {
+            false to "error:${e.message}"
+        }
+    }
+
     fun inspectPromptIntegrity(prompt: String): IntegrityVerdict {
         val trimmed = prompt.trim()
         if (BLOCK_PATTERNS.any { it.containsMatchIn(trimmed) }) {

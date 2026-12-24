@@ -12,8 +12,8 @@ android {
         applicationId = "com.omniedge.ai"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "2.0.0-llama-hybrid"
+        versionCode = 3
+        versionName = "3.0.0-offline-complete"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -38,8 +38,14 @@ android {
         jvmTarget = "17"
     }
 
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
+
     androidResources {
-        noCompress += listOf("omni", "gguf", "bin", "json")
+        noCompress += listOf("omni", "bin", "json")
     }
 }
 

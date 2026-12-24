@@ -25,7 +25,7 @@
                 android:id="@+id/tvAppTitle"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="OmniEdge AI v2"
+                android:text="OmniEdge AI v3"
                 android:textColor="#F8FAFC"
                 android:textSize="18sp"
                 android:textStyle="bold" />
@@ -34,7 +34,7 @@
                 android:id="@+id/tvSubtitle"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="Native C++ llama.cpp • Qwen 3.5 &amp; Gemma 4 + Integrity"
+                android:text="100% Built-In Offline LLM • Native C++ + Integrity Shield"
                 android:textColor="#94A3B8"
                 android:textSize="11sp" />
         </LinearLayout>
