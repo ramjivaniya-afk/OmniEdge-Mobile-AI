@@ -93,10 +93,14 @@ class OmniEdgeEngine(private val context: Context) {
             val mMap = HashMap<Pair<String, String>, Int>()
             if (mArr != null) {
                 for (i in 0 until mArr.length()) {
-                    val m = mArr.getString(i)
-                    val parts = m.split(" ")
-                    if (parts.size == 2) {
-                        mMap[parts[0] to parts[1]] = i
+                    val item = mArr.opt(i)
+                    if (item is org.json.JSONArray && item.length() >= 2) {
+                        mMap[item.getString(0) to item.getString(1)] = i
+                    } else if (item is String) {
+                        val parts = item.split(" ")
+                        if (parts.size == 2) {
+                            mMap[parts[0] to parts[1]] = i
+                        }
                     }
                 }
             }

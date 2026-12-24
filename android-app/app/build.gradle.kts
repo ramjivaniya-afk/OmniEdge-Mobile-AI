@@ -6,13 +6,14 @@ plugins {
 android {
     namespace = "com.omniedge.ai"
     compileSdk = 35
+    ndkVersion = "27.3.13750724"
 
     defaultConfig {
         applicationId = "com.omniedge.ai"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0-omniedge"
+        versionCode = 2
+        versionName = "2.0.0-llama-hybrid"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -38,11 +39,12 @@ android {
     }
 
     androidResources {
-        noCompress += listOf("omni", "task", "bin", "tflite", "json")
+        noCompress += listOf("omni", "gguf", "bin", "json")
     }
 }
 
 dependencies {
+    implementation(project(":llama-lib"))
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("com.google.android.material:material:1.12.0")
@@ -50,7 +52,4 @@ dependencies {
     implementation("androidx.recyclerview:recyclerview:1.3.2")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.4")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
-
-    // Google MediaPipe LLM Inference API (for full-size Gemma 4 / Qwen .task models)
-    implementation("com.google.mediapipe:tasks-genai:0.10.35")
 }

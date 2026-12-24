@@ -3,7 +3,10 @@ __pycache__/
 *.pyc
 android-app/.gradle/
 android-app/app/build/
+android-app/llama-lib/.cxx/
+android-app/llama-lib/build/
 android-app/local.properties
+third_party/
 *.apk
 !releases/*.apk
 checkpoints/

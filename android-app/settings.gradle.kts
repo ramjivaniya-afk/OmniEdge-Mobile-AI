@@ -12,4 +12,4 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "OmniEdgeAI"
-include(":app")
+include(":app", ":llama-lib")
