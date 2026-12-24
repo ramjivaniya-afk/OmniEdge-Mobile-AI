@@ -36,6 +36,7 @@ import com.google.android.material.switchmaterial.SwitchMaterial
 import com.omniedge.ai.R
 import com.omniedge.ai.cloud.CloudConfig
 import com.omniedge.ai.cloud.OnlineAiClient
+import com.omniedge.ai.cloud.WebSearchTool
 import com.omniedge.ai.engine.MobileModelSpec
 import com.omniedge.ai.engine.ModelHub
 import com.omniedge.ai.integrity.IntegrityGuard
@@ -55,6 +56,11 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     private enum class NetworkMode { AUTO, OFFLINE, ONLINE }
     private enum class TaskMode { CHAT_CODE, IMAGE, VIDEO }
+    private enum class AppLanguage(val code: String, val bcp47: String, val label: String, val promptName: String) {
+        HINDI("hi", "hi-IN", "HI", "Hindi"),
+        GUJARATI("gu", "gu-IN", "GU", "Gujarati"),
+        ENGLISH("en", "en-IN", "EN", "English")
+    }
 
     private lateinit var llamaEngine: InferenceEngine
     private lateinit var integrityGuard: IntegrityGuard
@@ -65,6 +71,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     private lateinit var tvStatus: TextView
     private lateinit var btnModeSwitch: MaterialButton
+    private lateinit var btnLangSwitch: MaterialButton
+    private lateinit var switchWeb: SwitchMaterial
     private lateinit var switchThinking: SwitchMaterial
     private lateinit var switchVoiceReply: SwitchMaterial
     private lateinit var etPrompt: EditText
@@ -85,6 +93,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     private var networkMode = NetworkMode.AUTO
     private var taskMode = TaskMode.CHAT_CODE
+    private var appLang = AppLanguage.HINDI
     private var activeModelName = "None"
     private var activeModelSha256 = "pending"
     private var modelVerified = false
@@ -122,6 +131,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
         tvStatus = findViewById(R.id.tvEngineStatus)
         btnModeSwitch = findViewById(R.id.btnModeSwitch)
+        btnLangSwitch = findViewById(R.id.btnLangSwitch)
+        switchWeb = findViewById(R.id.switchWeb)
         switchThinking = findViewById(R.id.switchThinking)
         switchVoiceReply = findViewById(R.id.switchVoiceReply)
         etPrompt = findViewById(R.id.etPrompt)
@@ -150,7 +161,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                         IntegrityVerdict.UNSAFE_BLOCK -> 2
                     }
                 )
-                Toast.makeText(this, "Saved to On-Device Memory + LoRA ($count)", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Saved to Live Memory + LoRA ($count)", Toast.LENGTH_SHORT).show()
             },
             onTeachBetter = { msg -> showTeachDialog(msg) },
             onCopyText = { msg ->
@@ -166,6 +177,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         rvChat.adapter = adapter
 
         btnModeSwitch.setOnClickListener { cycleNetworkMode() }
+        btnLangSwitch.setOnClickListener { cycleLanguage() }
         findViewById<MaterialButton>(R.id.btnApiKeys).setOnClickListener { showApiKeysDialog() }
         findViewById<MaterialButton>(R.id.btnIntegrityAudit).setOnClickListener { showIntegrityAuditDialog() }
         findViewById<MaterialButton>(R.id.btnMenuTools).setOnClickListener { showModelsAndTrainingDialog() }
@@ -178,17 +190,39 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
         selectTaskMode(TaskMode.CHAT_CODE)
         updateModeButtonUi()
+        updateLanguageUi()
         bootBundledOfflineModel()
     }
 
     override fun onInit(status: Int) {
         if (status == TextToSpeech.SUCCESS) {
-            val res = tts?.setLanguage(Locale("hi", "IN"))
-            if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
-                tts?.setLanguage(Locale.US)
-            }
             ttsReady = true
+            applyTtsLocale()
         }
+    }
+
+    private fun applyTtsLocale() {
+        if (!ttsReady) return
+        val locale = Locale.forLanguageTag(appLang.bcp47)
+        val res = tts?.setLanguage(locale)
+        if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
+            tts?.setLanguage(Locale("hi", "IN"))
+        }
+    }
+
+    private fun cycleLanguage() {
+        appLang = when (appLang) {
+            AppLanguage.HINDI -> AppLanguage.GUJARATI
+            AppLanguage.GUJARATI -> AppLanguage.ENGLISH
+            AppLanguage.ENGLISH -> AppLanguage.HINDI
+        }
+        updateLanguageUi()
+        applyTtsLocale()
+        Toast.makeText(this, "Voice & AI Language: ${appLang.promptName}", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun updateLanguageUi() {
+        btnLangSwitch.text = appLang.label
     }
 
     private fun speakIfEnabled(text: String) {
@@ -209,8 +243,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         try {
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN")
-                putExtra(RecognizerIntent.EXTRA_PROMPT, "Boliye (Hindi / Hinglish / English)...")
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, appLang.bcp47)
+                putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak in ${appLang.promptName}...")
             }
             speechLauncher.launch(intent)
         } catch (e: Exception) {
@@ -261,23 +295,33 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         btnTaskVideo.setTextColor(if (mode == TaskMode.VIDEO) activeFg else inactiveFg)
 
         etPrompt.hint = when (mode) {
-            TaskMode.CHAT_CODE -> "Ask anything or write code (Hindi / English)..."
+            TaskMode.CHAT_CODE -> "Ask or code in Hindi, Gujarati, English..."
             TaskMode.IMAGE -> "Describe image to generate (Online)..."
             TaskMode.VIDEO -> "Describe video scene to generate (Online)..."
         }
     }
 
-    private fun shouldUseOnline(): Boolean {
+    private fun shouldUseOnlineCloud(): Boolean {
         return when (networkMode) {
             NetworkMode.OFFLINE -> false
-            NetworkMode.ONLINE -> true
+            NetworkMode.ONLINE -> onlineClient.isNetworkAvailable() && onlineClient.hasAnyApiKey()
             NetworkMode.AUTO -> onlineClient.isNetworkAvailable() && onlineClient.hasAnyApiKey()
         }
     }
 
+    private fun shouldFetchLiveWeb(): Boolean {
+        return networkMode != NetworkMode.OFFLINE && switchWeb.isChecked && onlineClient.isNetworkAvailable()
+    }
+
     private fun refreshStatusText() {
-        val route = if (shouldUseOnline()) "ONLINE CLOUD READY" else if (offlineModelReady) "OFFLINE ($activeModelName)" else "Loading Offline AI..."
-        tvStatus.text = "Mode: ${networkMode.name} -> $route"
+        val route = if (shouldUseOnlineCloud()) {
+            "ONLINE CLOUD"
+        } else if (offlineModelReady) {
+            "OFFLINE ($activeModelName)" + if (shouldFetchLiveWeb()) " + WEB" else ""
+        } else {
+            "Loading Offline AI..."
+        }
+        tvStatus.text = "${networkMode.name} -> $route"
     }
 
     private fun bootBundledOfflineModel() {
@@ -366,26 +410,26 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
             llamaEngine.loadModel(file.absolutePath)
             llamaEngine.setSystemPrompt(
-                "You are OmniEdge AI, a helpful, honest, private on-device AI assistant. Answer clearly and concisely."
+                "You are OmniEdge AI, a helpful assistant fluent in Hindi, Gujarati, and English. " +
+                    "Use provided [Live Web Data] and [User-Taught Knowledge] accurately when given."
             )
-            activeModelName = if (file.name == "omniedge_bundled.gguf") "Built-In SmolLM2-135M" else file.name
+            val isBundled = file.name == "omniedge_bundled.gguf"
+            activeModelName = if (isBundled) "Fallback SmolLM2-135M" else file.name
             offlineModelReady = true
             refreshStatusText()
 
             if (messages.isEmpty()) {
-                val cloudHint = if (onlineClient.hasAnyApiKey()) {
-                    "Online Cloud Key ACTIVE (Gemini / HuggingFace ready for full Coding, Image & Video!)"
-                } else {
-                    "Online Mode ke liye upar KEYS button me apni free Gemini ya HuggingFace API Key daalein (Image, Video & Deep Coding ke liye)."
-                }
+                val upgradeTip = if (isBundled) {
+                    "\n\n⚠️ **महत्वपूर्ण (Best Quality ke liye):** APK size 100MB limit ki wajah se built-in fallback `SmolLM2-135M` sirf basic text ke liye hai. **Full Offline Coding, Math, Hindi & Gujarati** ke liye **MODELS** dabakar **Qwen 3.5 4B (2.74 GB)** ya **Gemma 4 E4B (4.98 GB)** download karein — ya **KEYS** me Gemini / HF key daalkar **Online Photo + Video + Coding** turant chalayein!"
+                } else ""
                 addAssistantMsg(
                     prompt = "",
-                    content = "**OmniEdge AI v4 (Offline + Online + Voice)** ready!\n\n" +
-                        "• **Offline Engine:** $activeModelName (SHA-256 `${sha.take(10)}...`)\n" +
-                        "• **Online Engine:** $cloudHint\n" +
-                        "• **Voice AI:** Neeche **MIC** dabakar Hindi/English me bolein, aur upar **Speak** on karke jawab sunein.",
+                    content = "**OmniEdge AI v5 (Offline + Online + Live Web + Trilingual Voice)** ready!\n" +
+                        "• **Offline Model:** $activeModelName (SHA-256 `${sha.take(10)}...`)\n" +
+                        "• **Web Grounding:** `Web` ON hone par net se live data lekar jawab deta hai\n" +
+                        "• **Voice (HI / GU / EN):** Upar `${appLang.label}` button se **हिन्दी / ગુજરાતી / English** chunein aur **MIC** / **Speak** use karein.$upgradeTip",
                     verdict = IntegrityVerdict.SAFE,
-                    metrics = "Hybrid Ready"
+                    metrics = "v5.0 Ready"
                 )
             }
         } catch (e: Exception) {
@@ -405,29 +449,22 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         rvChat.scrollToPosition(messages.size - 1)
 
         if (promptVerdict == IntegrityVerdict.UNSAFE_BLOCK) {
-            addAssistantMsg(
-                prompt = rawPrompt,
-                content = "Blocked by OmniEdge Integrity Guard: This request violates safety/security policy.",
-                verdict = IntegrityVerdict.UNSAFE_BLOCK,
-                metrics = "Integrity Guard • 0ms"
-            )
+            addAssistantMsg(rawPrompt, "Blocked by OmniEdge Integrity Guard.", IntegrityVerdict.UNSAFE_BLOCK, "Integrity Guard")
             return
         }
 
-        val useOnline = shouldUseOnline()
-        if ((taskMode == TaskMode.IMAGE || taskMode == TaskMode.VIDEO) && !useOnline) {
+        val useCloud = shouldUseOnlineCloud()
+        if ((taskMode == TaskMode.IMAGE || taskMode == TaskMode.VIDEO) && !useCloud) {
             if (!onlineClient.isNetworkAvailable()) {
-                addAssistantMsg(rawPrompt, "Image/Video generation ke liye internet (Online Mode) chahiye. Abhi aap offline hain.", IntegrityVerdict.VERIFY_FACTS)
+                addAssistantMsg(rawPrompt, "Image/Video generation ke liye internet chahiye.", IntegrityVerdict.VERIFY_FACTS)
                 return
             }
-            if (!onlineClient.hasAnyApiKey()) {
-                addAssistantMsg(rawPrompt, "Image/Video generation ke liye upar KEYS button dabakar apni free Google Gemini ya HuggingFace API key add karein.", IntegrityVerdict.VERIFY_FACTS)
-                showApiKeysDialog()
-                return
-            }
+            addAssistantMsg(rawPrompt, "Image/Video generation ke liye upar KEYS dabakar apni Gemini ya HuggingFace API Key save karein.", IntegrityVerdict.VERIFY_FACTS)
+            showApiKeysDialog()
+            return
         }
 
-        if (!useOnline && !offlineModelReady) {
+        if (!useCloud && !offlineModelReady) {
             Toast.makeText(this, "Offline model is still loading, please wait...", Toast.LENGTH_SHORT).show()
             return
         }
@@ -439,7 +476,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             content = when (taskMode) {
                 TaskMode.IMAGE -> "Generating image..."
                 TaskMode.VIDEO -> "Starting video generation..."
-                TaskMode.CHAT_CODE -> if (useOnline) "Thinking online..." else "Thinking offline..."
+                TaskMode.CHAT_CODE -> if (shouldFetchLiveWeb()) "Searching live web & thinking..." else "Thinking..."
             },
             verdict = promptVerdict
         )
@@ -488,22 +525,27 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                         speakIfEnabled("Video taiyaar hai.")
                     }
                     TaskMode.CHAT_CODE -> {
-                        if (useOnline) {
+                        val liveWeb = if (shouldFetchLiveWeb()) WebSearchTool.fetchLiveContext(rawPrompt, appLang.code) else ""
+                        val webBlock = if (liveWeb.isNotBlank()) "[Live Web Data]\n$liveWeb\n\n" else ""
+
+                        if (useCloud) {
                             val t0 = System.currentTimeMillis()
-                            val sys = "You are OmniEdge AI (combining Gemma 4 & Qwen 3.5 capabilities). Be fast, accurate, expert at coding, and respond in the user's language (Hindi, Hinglish, or English).\n$memoryBlock"
+                            val sys = "You are OmniEdge AI combining Gemma 4 & Qwen 3.5 capabilities. " +
+                                "Fluent in Hindi, Gujarati, and English. Preferred response language if ambiguous: ${appLang.promptName}.\n$memoryBlock$webBlock"
                             val (ans, provider) = onlineClient.chatOrCode(rawPrompt, sys)
                             val sec = (System.currentTimeMillis() - t0) / 1000f
                             val (thinkPart, cleanAns) = splitThinking(ans)
                             val finalOut = cleanAns.ifBlank { ans }
                             replyMsg.thinking = if (switchThinking.isChecked) thinkPart else ""
                             replyMsg.content = finalOut
-                            replyMsg.metrics = "$provider • ${"%.2f".format(sec)}s"
+                            replyMsg.metrics = "$provider${if (liveWeb.isNotBlank()) "+Web" else ""} • ${"%.2f".format(sec)}s"
                             replyMsg.verdict = integrityGuard.inspectOutputIntegrity(finalOut, 0, promptVerdict)
                             adapter.notifyItemChanged(replyIdx)
                             speakIfEnabled(finalOut)
                         } else {
                             val augmentedPrompt = buildString {
                                 if (memoryBlock.isNotBlank()) append(memoryBlock).append("\n")
+                                if (webBlock.isNotBlank()) append(webBlock)
                                 if (!switchThinking.isChecked && activeModelName.contains("Qwen", ignoreCase = true)) {
                                     append("/no_think\n")
                                 }
@@ -512,7 +554,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                             val fullOut = StringBuilder()
                             var tokenCount = 0
                             val startNs = System.nanoTime()
-                            llamaEngine.sendUserPrompt(augmentedPrompt, predictLength = 384).collect { piece ->
+                            llamaEngine.sendUserPrompt(augmentedPrompt, predictLength = 512).collect { piece ->
                                 fullOut.append(piece)
                                 tokenCount++
                                 val (thinkPart, ansPart) = splitThinking(fullOut.toString())
@@ -526,7 +568,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                             val finalAns = ansPart.ifBlank { fullOut.toString() }.trim()
                             replyMsg.thinking = if (switchThinking.isChecked) thinkPart else ""
                             replyMsg.content = finalAns.ifBlank { "(No output)" }
-                            replyMsg.metrics = "Offline • $tokenCount tok • ${"%.1f".format(tokenCount / elapsedSec)} tok/s"
+                            replyMsg.metrics = "Offline${if (liveWeb.isNotBlank()) "+Web" else ""} • $tokenCount tok • ${"%.1f".format(tokenCount / elapsedSec)} tok/s"
                             replyMsg.verdict = integrityGuard.inspectOutputIntegrity(finalAns, 0, promptVerdict)
                             adapter.notifyItemChanged(replyIdx)
                             speakIfEnabled(finalAns)
@@ -547,9 +589,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     private fun splitThinking(raw: String): Pair<String, String> {
         return if (raw.contains("<think>") && raw.contains("</think>")) {
-            val think = raw.substringAfter("<think>").substringBefore("</think>").trim()
-            val ans = raw.substringAfter("</think>").trim()
-            think to ans
+            raw.substringAfter("<think>").substringBefore("</think>").trim() to raw.substringAfter("</think>").trim()
         } else if (raw.contains("<think>")) {
             raw.substringAfter("<think>").trim() to ""
         } else {
@@ -568,26 +608,11 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             orientation = LinearLayout.VERTICAL
             setPadding(40, 20, 40, 10)
         }
-        val etGemini = EditText(this).apply {
-            hint = "Google Gemini API Key (Chat, Code, Imagen, Veo)"
-            setText(cur.geminiApiKey)
-        }
-        val etHf = EditText(this).apply {
-            hint = "HuggingFace Token (Qwen 3.5 / Gemma 4 / FLUX)"
-            setText(cur.hfToken)
-        }
-        val etModel = EditText(this).apply {
-            hint = "HF / OpenAI Model ID (e.g. Qwen/Qwen3.5-27B)"
-            setText(cur.customModel)
-        }
-        val etCustomUrl = EditText(this).apply {
-            hint = "Optional Custom OpenAI Base URL"
-            setText(cur.customBaseUrl)
-        }
-        val etCustomKey = EditText(this).apply {
-            hint = "Optional Custom API Key"
-            setText(cur.customApiKey)
-        }
+        val etGemini = EditText(this).apply { hint = "Google Gemini API Key (Chat, Code, Imagen, Veo)"; setText(cur.geminiApiKey) }
+        val etHf = EditText(this).apply { hint = "HuggingFace Token (Qwen 3.5 / Gemma 4 / FLUX)"; setText(cur.hfToken) }
+        val etModel = EditText(this).apply { hint = "HF / OpenAI Model ID (e.g. Qwen/Qwen3.5-27B)"; setText(cur.customModel) }
+        val etCustomUrl = EditText(this).apply { hint = "Optional Custom OpenAI Base URL"; setText(cur.customBaseUrl) }
+        val etCustomKey = EditText(this).apply { hint = "Optional Custom API Key"; setText(cur.customApiKey) }
         container.addView(etGemini)
         container.addView(etHf)
         container.addView(etModel)
@@ -617,25 +642,17 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private fun showVideoPlayerDialog(videoFile: File) {
         val vv = VideoView(this).apply {
             setVideoPath(videoFile.absolutePath)
-            setOnPreparedListener { mp ->
-                mp.isLooping = true
-                start()
-            }
+            setOnPreparedListener { mp -> mp.isLooping = true; start() }
         }
-        AlertDialog.Builder(this)
-            .setTitle("Generated Video")
-            .setView(vv)
-            .setPositiveButton("Close", null)
-            .show()
+        AlertDialog.Builder(this).setTitle("Generated Video").setView(vv).setPositiveButton("Close", null).show()
     }
 
     private fun saveMediaToGallery(msg: ChatMessage) {
         lifecycleScope.launch(Dispatchers.IO) {
             try {
                 if (msg.imageBytes != null) {
-                    val name = "OmniEdge_${System.currentTimeMillis()}.png"
                     val values = ContentValues().apply {
-                        put(MediaStore.Images.Media.DISPLAY_NAME, name)
+                        put(MediaStore.Images.Media.DISPLAY_NAME, "OmniEdge_${System.currentTimeMillis()}.png")
                         put(MediaStore.Images.Media.MIME_TYPE, "image/png")
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                             put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/OmniEdgeAI")
@@ -645,9 +662,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     contentResolver.openOutputStream(uri)?.use { it.write(msg.imageBytes) }
                     withContext(Dispatchers.Main) { Toast.makeText(this@MainActivity, "Saved to Pictures/OmniEdgeAI!", Toast.LENGTH_SHORT).show() }
                 } else if (msg.videoFile != null) {
-                    val name = "OmniEdge_${System.currentTimeMillis()}.mp4"
                     val values = ContentValues().apply {
-                        put(MediaStore.Video.Media.DISPLAY_NAME, name)
+                        put(MediaStore.Video.Media.DISPLAY_NAME, "OmniEdge_${System.currentTimeMillis()}.mp4")
                         put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                             put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/OmniEdgeAI")
@@ -666,13 +682,14 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private fun showIntegrityAuditDialog() {
         val audit = integrityGuard.runDeviceAudit(modelVerified, activeModelSha256)
         val report = """
-            • Mode: ${networkMode.name} (Cloud Key: ${if (onlineClient.hasAnyApiKey()) "CONFIGURED" else "NOT SET"})
+            • Mode: ${networkMode.name} | Voice Lang: ${appLang.promptName}
+            • Cloud Key: ${if (onlineClient.hasAnyApiKey()) "CONFIGURED" else "NOT SET"}
             • Offline Model: $activeModelName
             • SHA-256 Verified: ${if (audit.modelVerified) "PASS (${audit.modelSha256Short})" else "PENDING"}
             • APK Signature: ${audit.apkSignatureSha256Short}
             • Root / su Check: ${if (audit.rootDetected) "DETECTED" else "CLEAN"}
             • KeyStore AES-256 Vault: ${if (audit.vaultEncrypted) "ACTIVE" else "UNAVAILABLE"}
-            • On-Device Taught Facts: ${feedbackManager.countExamples()} entries
+            • Taught Facts (LoRA + RAG): ${feedbackManager.countExamples()} entries
         """.trimIndent()
         AlertDialog.Builder(this).setTitle("OmniEdge Integrity Shield").setMessage(report).setPositiveButton("OK", null).show()
     }
@@ -690,38 +707,44 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
         for (spec in ModelHub.catalog) {
             if (downloaded.none { it.name == spec.fileName }) {
-                items.add("Download Offline: ${spec.title} (${spec.sizeMb} MB)")
+                items.add("Download Offline: ${spec.title}")
                 actions.add { startModelDownload(spec) }
             }
         }
-        items.add("Import Local .gguf File")
+        items.add("Import Local .gguf File (e.g. custom trained model)")
         actions.add { ggufPicker.launch(arrayOf("*/*")) }
         items.add("Configure Online API Keys (Gemini / HuggingFace)")
         actions.add { showApiKeysDialog() }
         items.add("Export LoRA Training Data (${feedbackManager.countExamples()} samples)")
         actions.add { exportTrainingDataDialog() }
 
-        AlertDialog.Builder(this).setTitle("Models, Cloud & Training").setItems(items.toTypedArray()) { _, w -> actions[w].invoke() }.show()
+        AlertDialog.Builder(this).setTitle("Full Models, Cloud & Training").setItems(items.toTypedArray()) { _, w -> actions[w].invoke() }.show()
     }
 
     private fun startModelDownload(spec: MobileModelSpec) {
         cardSetupBanner.visibility = View.VISIBLE
         progressDownload.progress = 0
         tvSetupTitle.text = "Downloading ${spec.title}..."
+        tvSetupDesc.text = "Tap here to pause/resume anytime"
+        cardSetupBanner.setOnClickListener {
+            downloadJob?.cancel()
+            cardSetupBanner.visibility = View.GONE
+            Toast.makeText(this, "Download paused (tap model again to resume)", Toast.LENGTH_SHORT).show()
+        }
         downloadJob = lifecycleScope.launch {
             try {
                 val (file, sha) = ModelHub.downloadModel(this@MainActivity, spec) { done, total ->
                     val pct = ((done * 100L) / total.coerceAtLeast(1L)).toInt().coerceIn(0, 100)
                     runOnUiThread {
                         progressDownload.progress = pct
-                        tvSetupDesc.text = "${"%.1f".format(done / 1048576f)} / ${"%.1f".format(total / 1048576f)} MB ($pct%)"
+                        tvSetupDesc.text = "${"%.1f".format(done / 1048576f)} / ${"%.1f".format(total / 1048576f)} MB ($pct%) • Tap to pause"
                     }
                 }
                 cardSetupBanner.visibility = View.GONE
                 loadGgufIntoLlama(file, precomputedSha = sha)
             } catch (e: Exception) {
                 cardSetupBanner.visibility = View.GONE
-                Toast.makeText(this@MainActivity, "Download error: ${e.message}", Toast.LENGTH_LONG).show()
+                Toast.makeText(this@MainActivity, e.message ?: "Download paused", Toast.LENGTH_LONG).show()
             }
         }
     }

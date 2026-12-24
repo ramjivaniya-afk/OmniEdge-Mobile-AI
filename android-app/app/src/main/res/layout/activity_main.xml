@@ -26,16 +26,16 @@
                 android:id="@+id/tvAppTitle"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="OmniEdge AI v4"
+                android:text="OmniEdge AI v5"
                 android:textColor="#F8FAFC"
-                android:textSize="17sp"
+                android:textSize="16sp"
                 android:textStyle="bold" />
 
             <TextView
                 android:id="@+id/tvSubtitle"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="Offline + Online • Code, Image, Video &amp; Voice"
+                android:text="Offline+Online • Web • Voice (HI/GU/EN)"
                 android:textColor="#94A3B8"
                 android:textSize="10sp" />
         </LinearLayout>
@@ -48,6 +48,7 @@
             android:layout_marginEnd="4dp"
             android:insetTop="0dp"
             android:insetBottom="0dp"
+            android:minWidth="0dp"
             android:paddingHorizontal="8dp"
             android:text="AUTO"
             android:textColor="#FBBF24"
@@ -62,6 +63,7 @@
             android:layout_marginEnd="4dp"
             android:insetTop="0dp"
             android:insetBottom="0dp"
+            android:minWidth="0dp"
             android:paddingHorizontal="8dp"
             android:text="KEYS"
             android:textColor="#C084FC"
@@ -76,6 +78,7 @@
             android:layout_marginEnd="4dp"
             android:insetTop="0dp"
             android:insetBottom="0dp"
+            android:minWidth="0dp"
             android:paddingHorizontal="8dp"
             android:text="SHIELD"
             android:textColor="#34D399"
@@ -89,6 +92,7 @@
             android:layout_height="34dp"
             android:insetTop="0dp"
             android:insetBottom="0dp"
+            android:minWidth="0dp"
             android:paddingHorizontal="8dp"
             android:text="MODELS"
             android:textColor="#38BDF8"
@@ -96,7 +100,7 @@
             app:backgroundTint="#0C4A6E" />
     </LinearLayout>
 
-    <!-- Status Strip -->
+    <!-- Status + Switches Strip -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -111,19 +115,43 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="Initializing OmniEdge Hybrid..."
+            android:text="Initializing OmniEdge AI v5..."
             android:textColor="#CBD5E1"
             android:textSize="11sp" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnLangSwitch"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="wrap_content"
+            android:layout_height="28dp"
+            android:layout_marginEnd="6dp"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:minWidth="0dp"
+            android:paddingHorizontal="8dp"
+            android:text="HI"
+            android:textColor="#38BDF8"
+            android:textSize="10sp" />
+
+        <com.google.android.material.switchmaterial.SwitchMaterial
+            android:id="@+id/switchWeb"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="6dp"
+            android:checked="true"
+            android:text="Web "
+            android:textColor="#94A3B8"
+            android:textSize="10sp" />
 
         <com.google.android.material.switchmaterial.SwitchMaterial
             android:id="@+id/switchVoiceReply"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginEnd="8dp"
+            android:layout_marginEnd="6dp"
             android:checked="false"
             android:text="Speak "
             android:textColor="#94A3B8"
-            android:textSize="11sp" />
+            android:textSize="10sp" />
 
         <com.google.android.material.switchmaterial.SwitchMaterial
             android:id="@+id/switchThinking"
@@ -132,10 +160,10 @@
             android:checked="true"
             android:text="Think "
             android:textColor="#94A3B8"
-            android:textSize="11sp" />
+            android:textSize="10sp" />
     </LinearLayout>
 
-    <!-- Model Download / Setup Banner -->
+    <!-- Model Download / Progress Banner -->
     <LinearLayout
         android:id="@+id/cardSetupBanner"
         android:layout_width="match_parent"
@@ -228,7 +256,7 @@
             android:textSize="11sp" />
     </LinearLayout>
 
-    <!-- Input Bar with Voice Mic -->
+    <!-- Input Bar with Trilingual Voice Mic -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
